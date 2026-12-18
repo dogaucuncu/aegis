@@ -16,7 +16,10 @@ ARG VITE_API_URL=http://localhost:8000
 ENV VITE_API_URL=$VITE_API_URL
 RUN npm run build
 
-FROM nginx:1.27-alpine
+# nginx stable branch (1.30.x). 1.27 was a mainline branch that stopped getting
+# fixes and image rebuilds once 1.28 went stable; the minor tag keeps picking up
+# 1.30 patch releases.
+FROM nginx:1.30-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
