@@ -1,6 +1,12 @@
 # Aegis SOC dashboard — Vite build, served as static files by nginx.
 #   docker build -f ui/Dockerfile -t aegis-ui ./ui   (build context: ui/)
 FROM node:26-alpine AS build
+# Security floor: Node below 26.15.1 carries CVE-2026-143945 (critical memory
+# corruption in JSON.parse). node:26-alpine tracks the newest 26.x; this step
+# stops a stale cached base image from building silently. Only the build stage
+# runs Node (the shipped image is nginx). Checked by tests/test_ui_node_floor.py.
+ARG NODE_MIN=26.15.1
+RUN node -e "const v=s=>s.split('.').map(Number),[a,b,c]=v(process.versions.node),[x,y,z]=v(process.env.NODE_MIN);if(a<x||(a===x&&(b<y||(b===y&&c<z)))){console.error('Node '+process.versions.node+' < '+process.env.NODE_MIN+' (CVE-2026-143945). Refresh the base image: docker build --pull');process.exit(1)}"
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci || npm install
