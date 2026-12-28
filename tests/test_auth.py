@@ -36,3 +36,22 @@ def test_alert_status_change_requires_key(client, monkeypatch):
     assert client.post(
         f"/api/alerts/{alert_id}/status?status=closed", headers={"X-API-Key": "k"}
     ).status_code == 200
+
+
+def test_non_ascii_key_is_401_not_500(client, monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config, "API_KEYS", {"secret123"})
+    r = client.post("/api/ingest", json={"events": []}, headers={"X-API-Key": "\u00e9".encode("latin-1")})
+    assert r.status_code == 401
+
+
+def test_request_id_is_kept_only_when_plain(client):
+    assert client.get("/", headers={"X-Request-ID": "abc-1.2_3"}).headers["X-Request-ID"] == "abc-1.2_3"
+    for bad in ("x" * 65, "a b", "a ip=1.2.3.4"):
+        assert client.get("/", headers={"X-Request-ID": bad}).headers["X-Request-ID"] != bad
+
+
+def test_list_limit_must_be_positive(client):
+    for path in ("/api/alerts", "/api/events"):
+        assert client.get(f"{path}?limit=-1").status_code == 422

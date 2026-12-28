@@ -31,7 +31,7 @@ def list_alerts(
     q: Optional[str] = Query(None, description="case-insensitive match on title/description"),
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
-    limit: int = Query(100, le=1000),
+    limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
 ):
     query = db.query(models.Alert)

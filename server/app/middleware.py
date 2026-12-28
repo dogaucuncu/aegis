@@ -16,6 +16,10 @@ from starlette.responses import JSONResponse
 
 log = logging.getLogger("aegis.access")
 
+# A caller-supplied correlation id goes into the log line and the response header, so only a short,
+# plain token is accepted (no log forging, no megabyte-long ids); anything else is replaced.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     _SWEEP_EVERY = 1000  # requests between stale-IP sweeps
@@ -150,7 +154,9 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
     """Assigns/propagates a correlation id and logs each request's outcome."""
 
     async def dispatch(self, request, call_next):
-        rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        rid = request.headers.get("X-Request-ID") or ""
+        if not _REQUEST_ID.fullmatch(rid):
+            rid = uuid.uuid4().hex[:12]
         request.state.request_id = rid
         start = time.perf_counter()
         response = await call_next(request)

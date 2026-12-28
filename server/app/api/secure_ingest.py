@@ -7,6 +7,7 @@ Flow:
   4. Verify each event's Ed25519 signature (identity + integrity).
   5. Write the verified events to the hash chain and run the rules.
 """
+import base64
 import binascii
 import datetime as dt
 import json
@@ -56,6 +57,9 @@ def ingest_secure(env: schemas.SecureEnvelope, db: Session = Depends(get_db)):
         payload = json.loads(plaintext)
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Invalid JSON content")
+    raw_events = payload.get("events", []) if isinstance(payload, dict) else None
+    if not isinstance(raw_events, list) or not all(isinstance(ev, dict) for ev in raw_events):
+        raise HTTPException(status_code=400, detail="Invalid content (expected {ts, events: [...]})")
 
     # --- Replay protection: timestamp freshness + nonce replay ---
     now = now_utc()
@@ -66,26 +70,33 @@ def ingest_secure(env: schemas.SecureEnvelope, db: Session = Depends(get_db)):
         ts = dt.datetime.fromisoformat(str(ts_str))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid timestamp (ts)")
+    if ts.tzinfo is not None:  # the server clock is naive UTC (see utils.now_utc)
+        ts = ts.astimezone(dt.timezone.utc).replace(tzinfo=None)
     if abs((now - ts).total_seconds()) > FRESHNESS_SEC:
         raise HTTPException(status_code=401, detail="Stale timestamp (possible replay)")
 
-    db.add(models.SeenNonce(agent_id=env.agent_id, nonce=env.nonce, created_at=now))
+    # Record the decoded bytes, not the text: the base64 decoder ignores stray characters, so a
+    # captured envelope with a newline appended to its nonce would otherwise pass as a new one.
+    nonce_hex = base64.b64decode(env.nonce).hex()
+    db.add(models.SeenNonce(agent_id=env.agent_id, nonce=nonce_hex, created_at=now))
     try:
         db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Replay detected")
 
-    # Clean up old nonces (TTL).
+    # Clean up old nonces. Twice the window: a sender whose clock runs ahead stays fresh that long.
     db.query(models.SeenNonce).filter(
-        models.SeenNonce.created_at < now - dt.timedelta(seconds=FRESHNESS_SEC)
+        models.SeenNonce.created_at < now - dt.timedelta(seconds=2 * FRESHNESS_SEC)
     ).delete()
 
-    raw_events = payload.get("events", [])
 
     clean_events = []
     signatures = []
     for ev in raw_events:
+        # The signature proves which agent sent the event, so it may only speak for itself.
+        if ev.get("agent_id") != env.agent_id:
+            raise HTTPException(status_code=401, detail="Event agent_id does not match the sender")
         sig = ev.get("signature")
         cbytes = canonical.event_canonical(
             ev.get("agent_id"), ev.get("event_type"), ev.get("timestamp"), ev.get("data")

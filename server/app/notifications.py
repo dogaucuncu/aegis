@@ -3,6 +3,7 @@
 No-op unless `AEGIS_WEBHOOK_URL` is set. Delivery is fire-and-forget on a daemon thread so a
 slow/unreachable webhook never blocks or breaks ingestion.
 """
+import html
 import json
 import logging
 import threading
@@ -33,7 +34,8 @@ def notify_alert(rule_id: str, severity: str, title: str, description: str) -> N
     url = config.WEBHOOK_URL
     if not url:
         return
-    payload = {
-        "text": f":rotating_light: [{severity.upper()}] {title}\n{description}\n`{rule_id}`"
-    }
+    # Alert text quotes attacker-chosen values (user names, paths). Escaping &, <, > as Slack asks
+    # keeps "<!channel>" or "<https://evil.example|Reset password>" plain text in the SOC channel.
+    text = f"[{severity.upper()}] {title}\n{description}\n`{rule_id}`"
+    payload = {"text": ":rotating_light: " + html.escape(text, quote=False)}
     _deliver(url, payload)

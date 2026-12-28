@@ -67,6 +67,16 @@ def test_webhook_fires_for_high_severity(client, monkeypatch):
     assert "mimikatz" in captured[0][1]["text"].lower()
 
 
+def test_webhook_text_cannot_carry_slack_markup(monkeypatch):
+    from app import config, notifications
+
+    captured = []
+    monkeypatch.setattr(notifications, "_deliver", lambda url, payload: captured.append(payload))
+    monkeypatch.setattr(config, "WEBHOOK_URL", "http://hook.local/test")
+    notifications.notify_alert("r", "high", "user <!channel>", "<https://evil.example|Reset>")
+    assert "<" not in captured[0]["text"]
+
+
 def test_webhook_disabled_by_default(client, monkeypatch):
     from app import notifications
 

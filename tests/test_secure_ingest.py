@@ -93,6 +93,43 @@ def test_secure_replay_rejected(client, provisioned):
     assert client.post("/api/ingest/secure", json=env).status_code == 409
 
 
+@pytest.mark.parametrize("variant", ["\n", " ", "!", "===="])
+def test_secure_replay_with_reencoded_nonce_rejected(client, provisioned, variant):
+    """The base64 decoder ignores stray characters, so the same nonce can be written many ways."""
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, _EV)
+    assert client.post("/api/ingest/secure", json=env).status_code == 200
+    env["nonce"] += variant
+    assert client.post("/api/ingest/secure", json=env).status_code in (400, 409)
+
+
+def test_secure_event_for_another_agent_rejected(client, provisioned):
+    """A registered agent must not be able to write events in another agent's name."""
+    agent, priv, aes = provisioned
+    cb = canonical.event_canonical("other", "process", "2026-01-01T00:00:00", {"name": "x"})
+    ev = {**_EV[0], "agent_id": "other", "signature": signing.sign(priv, cb)}
+    nonce, ct = aesgcm.encrypt(aes, canonical.canonical_bytes({"ts": _now_iso(), "events": [ev]}))
+    r = client.post("/api/ingest/secure", json={"agent_id": agent, "nonce": nonce, "ciphertext": ct})
+    assert r.status_code == 401
+    assert client.get("/api/events").json() == []
+
+
+@pytest.mark.parametrize("payload", [[], {"ts": 5, "events": [1]}, {"ts": None}, {"events": "x"}])
+def test_secure_malformed_content_is_400(client, provisioned, payload):
+    agent, _, aes = provisioned
+    if isinstance(payload, dict) and payload.get("ts") == 5:
+        payload = {**payload, "ts": _now_iso()}
+    nonce, ct = aesgcm.encrypt(aes, canonical.canonical_bytes(payload))
+    r = client.post("/api/ingest/secure", json={"agent_id": agent, "nonce": nonce, "ciphertext": ct})
+    assert r.status_code == 400
+
+
+def test_secure_timezone_aware_timestamp_accepted(client, provisioned):
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, _EV, ts=_now_iso() + "+00:00")
+    assert client.post("/api/ingest/secure", json=env).status_code == 200
+
+
 def test_secure_stale_timestamp_rejected(client, provisioned):
     agent, priv, aes = provisioned
     old = (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=1)).isoformat()

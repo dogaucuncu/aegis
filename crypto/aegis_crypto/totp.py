@@ -37,6 +37,31 @@ def totp_now(secret_b32: str, t: float | None = None, step: int = 30, digits: in
     return hotp(secret_b32, int(t // step), digits)
 
 
+def matched_counter(
+    secret_b32: str,
+    code: str,
+    t: float | None = None,
+    step: int = 30,
+    digits: int = 6,
+    window: int = 1,
+) -> int | None:
+    """The time step a submitted code belongs to (+/- `window` steps for clock skew), or None.
+
+    The caller records the step to refuse the same code a second time (RFC 6238, section 5.2).
+    """
+    if not code:
+        return None
+    if t is None:
+        t = time.time()
+    counter = int(t // step)
+    # Bytes: compare_digest raises TypeError on a non-ASCII str (e.g. fullwidth digits).
+    target = str(code).strip().zfill(digits).encode()
+    for step_no in range(counter - window, counter + window + 1):
+        if hmac.compare_digest(hotp(secret_b32, step_no, digits).encode(), target):
+            return step_no
+    return None
+
+
 def verify_totp(
     secret_b32: str,
     code: str,
@@ -46,13 +71,4 @@ def verify_totp(
     window: int = 1,
 ) -> bool:
     """Constant-time check of a submitted code, allowing +/- `window` steps for clock skew."""
-    if not code:
-        return False
-    if t is None:
-        t = time.time()
-    counter = int(t // step)
-    target = str(code).strip().zfill(digits)
-    return any(
-        hmac.compare_digest(hotp(secret_b32, counter + offset, digits), target)
-        for offset in range(-window, window + 1)
-    )
+    return matched_counter(secret_b32, code, t, step, digits, window) is not None

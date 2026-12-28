@@ -24,7 +24,8 @@ def _valid(key: Optional[str]) -> bool:
     if not key:
         return False
     # Constant-time comparison against each configured key (avoids timing side-channels).
-    return any(hmac.compare_digest(key, k) for k in config.API_KEYS)
+    # Compared as bytes: compare_digest raises TypeError (-> 500) on a non-ASCII str.
+    return any(hmac.compare_digest(key.encode(), k.encode()) for k in config.API_KEYS)
 
 
 def require_api_key(x_api_key: Optional[str] = Security(_api_key_header)) -> None:

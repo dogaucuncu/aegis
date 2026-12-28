@@ -19,7 +19,11 @@ attacker capabilities, countermeasures and known limitations.
 | Forged event injection | API key auth (`X-API-Key`) + Ed25519 signature on the secure endpoint |
 | Eavesdropping (confidentiality) | AES-256-GCM (ECDH+HKDF derived key) + optional mTLS |
 | Key leakage (at-rest AES) | AES is not stored on disk; derived via X25519 ECDH |
-| Replay | Timestamp freshness (±5 min) + nonce replay rejection |
+| Replay | Timestamp freshness (±5 min) + nonce replay rejection (decoded nonce bytes, so re-encoding the base64 does not help) |
+| Agent impersonation | A signed event is accepted only for the agent that owns the key |
+| Look-alike accounts (Unicode homoglyphs, zero-width characters) | Usernames are plain ASCII and unique regardless of case; attempted names are shown escaped |
+| Password guessing / account enumeration | Attempts are counted atomically before the check (parallel guesses get no extra tries); unknown names answer and time like real ones |
+| TOTP code reuse | Each code is accepted once |
 | Log tampering | SHA-256 hash chain (tamper-evident) + signature verification |
 | Request flood (DoS) | Per-IP rate limit (configurable) |
 | Unauthorized origin | CORS allowlist |
