@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -70,3 +72,24 @@ jobs:
       - name: Build (tsc + vite)
         working-directory: ui
         run: npm run build
+
+  docker:
+    # The compose file used to be checked for syntax only, and the database
+    # container could never start (PostgreSQL 18 volume path).
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and start the stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Probe every service
+        run: |
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8001/health
+          curl -fsS -o /dev/null http://127.0.0.1:8080/
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --tail 80

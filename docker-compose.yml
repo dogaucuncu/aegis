@@ -1,6 +1,10 @@
 # Aegis — containerized run (Phase 5).
-# NOTE: Not live-tested (no Docker on the dev machine); validated with `docker compose config`.
 #   docker compose up --build
+# CI brings this stack up on every push (.github/workflows/ci.yml, job "docker").
+#
+# Ports are published on 127.0.0.1 only: with AEGIS_API_KEYS empty (the default)
+# the API has no authentication, so it must not be reachable from the network.
+# To expose it, set AEGIS_API_KEYS and put a TLS reverse proxy in front.
 services:
   db:
     image: postgres:18
@@ -8,7 +12,9 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: aegis
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18 images keep the data in a versioned subdirectory and refuse
+      # to start when the volume is mounted on .../data.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d aegis"]
       interval: 5s
@@ -26,7 +32,7 @@ services:
       AEGIS_REQUIRE_AUTH_READS: ${AEGIS_REQUIRE_AUTH_READS:-0}
       AEGIS_CORS_ORIGINS: ${AEGIS_CORS_ORIGINS:-http://localhost:8080}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -42,7 +48,14 @@ services:
       context: .
       dockerfile: ml/Dockerfile
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      # The models are trained on startup; the service answers only after that.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     restart: unless-stopped
 
   ui:
@@ -52,7 +65,7 @@ services:
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     depends_on:
       - soc
     restart: unless-stopped

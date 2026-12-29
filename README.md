@@ -269,8 +269,11 @@ docker compose up --build      # db (postgres) + soc + ml + ui (nginx, :8080)
 ```
 The compose stack uses a persistent `pgdata` volume, `pg_isready`/`/health` healthchecks,
 `depends_on: service_healthy`, and restart policies; the UI is built and served by nginx on
-**:8080**. Validated with `docker compose config` (YAML).
-> ⚠️ Not tested live because Docker is not installed on this machine.
+**:8080**. CI builds and starts the whole stack on every push.
+
+Ports are published on **127.0.0.1 only**, because the API has no authentication while
+`AEGIS_API_KEYS` is empty. To reach it from another machine, set `AEGIS_API_KEYS` (and
+`AEGIS_REQUIRE_AUTH_READS=1`) and put a TLS reverse proxy in front.
 
 ## Development, Testing & Security Hardening
 A single "dev" venv installs all packages + test tools:

@@ -1,4 +1,5 @@
 """Phase A hardening tests: /health, alert status enum, read-endpoint auth."""
+import re
 
 
 def test_health_ok(client):
@@ -7,6 +8,35 @@ def test_health_ok(client):
     body = r.json()
     assert body["status"] == "ok"
     assert body["db"] is True
+
+
+def test_health_reports_503_when_the_database_is_down(client):
+    """The compose healthcheck only sees the status code; 200 hid a dead DB."""
+    from app.database import get_db
+
+    class DeadSession:
+        def execute(self, *_):
+            raise ConnectionError("db down")
+
+    client.app.dependency_overrides[get_db] = DeadSession
+    try:
+        r = client.get("/health")
+    finally:
+        del client.app.dependency_overrides[get_db]
+    assert r.status_code == 503
+    assert r.json() == {"status": "degraded", "db": False}
+
+
+def test_compose_ports_are_local_only_and_pg_volume_is_startable():
+    """No API key is set by default, so nothing may listen on all interfaces.
+    PostgreSQL 18 images exit when the volume is mounted on .../data."""
+    from pathlib import Path
+
+    compose = (Path(__file__).parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    ports = re.findall(r'^\s+- "([\d.:]+)"$', compose, flags=re.M)
+    assert len(ports) == 3
+    assert all(p.startswith("127.0.0.1:") for p in ports), ports
+    assert "- pgdata:/var/lib/postgresql\n" in compose
 
 
 def test_alert_status_enum_validation(client):
