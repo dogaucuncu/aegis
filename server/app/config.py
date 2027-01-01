@@ -55,7 +55,8 @@ CORS_ORIGINS = _split(
 )
 
 # WP4: API keys (comma-separated). If empty, auth is DISABLED (demo compatibility) — a warning is logged.
-API_KEYS = set(_split("AEGIS_API_KEYS", ""))
+# The order is kept: the audit log names a key by its place (auth.who).
+API_KEYS = list(dict.fromkeys(_split("AEGIS_API_KEYS", "")))
 
 # Require an API key on the read endpoints too (alerts/events/integrity/crypto/stream).
 # Default OFF so the demo dashboard keeps working without a key; turn ON in production.

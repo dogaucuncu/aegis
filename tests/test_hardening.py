@@ -104,9 +104,10 @@ def _settings(env_file=None, **env):
 def test_settings_are_read_from_the_env_file(tmp_path):
     env = tmp_path / ".env"
     # Notepad and PowerShell like to put a byte order mark in front.
-    env.write_text("AEGIS_API_KEYS=from-file, second\nAEGIS_AUTO_BLOCK=1\n", encoding="utf-8-sig")
+    env.write_text("AEGIS_API_KEYS=second, first, second\nAEGIS_AUTO_BLOCK=1\n", encoding="utf-8-sig")
     read = _settings(env)
-    assert (read["API_KEYS"], read["AUTO_BLOCK"]) == (["from-file", "second"], True)
+    # In the order of the file: the audit log names a key by its place.
+    assert (read["API_KEYS"], read["AUTO_BLOCK"]) == (["second", "first"], True)
     # What the shell or the container sets wins.
     assert _settings(env, AEGIS_API_KEYS="from-shell")["API_KEYS"] == ["from-shell"]
 

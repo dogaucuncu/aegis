@@ -311,8 +311,8 @@ py -3.13 -m venv .venv-dev
   `AEGIS_RATE_LIMIT_PER_MIN` — copy [.env.example](.env.example) to `.env` and edit it there.
 - **Operations:** `GET /health` (DB ping, for liveness probes); `X-Request-ID` correlation id on
   every response. Alert changes, blocks (by hand and automatic), unblocks and TPM enrollments are
-  written to an audit log, with a hash of the API key that was used: the `aegis.audit` lines of the
-  server's output (`docker compose logs soc`).
+  written to an audit log, with the place of the API key that was used (`key#1` is the first one in
+  `AEGIS_API_KEYS`): the `aegis.audit` lines of the server's output (`docker compose logs soc`).
 - **Retention:** `AEGIS_RETENTION_DAYS` + `python scripts/prune.py --days N`, in Docker
   `docker compose exec soc python -m app.maintenance prune --days N` (optionally
   `--include-events`; only the start of the chain is removed, and integrity verification re-anchors
