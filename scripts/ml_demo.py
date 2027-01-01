@@ -6,6 +6,7 @@ Usage: python scripts/ml_demo.py
 import argparse
 
 import requests
+from soc_client import post_events
 
 URLS = [
     "https://www.github.com/user/repo",          # benign
@@ -60,9 +61,7 @@ def main():
                                "data": {"domain": domain, "score": r["score"]}})
 
     if detections:
-        payload = {"events": [{"agent_id": "ml-engine", **d} for d in detections]}
-        resp = requests.post(args.soc + "/api/ingest", json=payload, timeout=10)
-        resp.raise_for_status()
+        post_events(args.soc, [{"agent_id": "ml-engine", **d} for d in detections])
         print(f"\n[report] {len(detections)} ML detections sent to the SOC -> {args.soc}/api/alerts")
 
 

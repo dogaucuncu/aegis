@@ -7,7 +7,7 @@ NIDS network-anomaly and phishing URL classification; scored as a separate FastA
 py -3.13 -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m aegis_ml.train             # train the models -> models/*.joblib
-uvicorn service:app --port 8001      # /health /score/url /score/flow
+uvicorn service:app --port 8001      # /health /model-info /score/url|flow|login|domain
 ```
 
 ## Hybrid data

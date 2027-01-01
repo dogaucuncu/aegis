@@ -13,6 +13,7 @@ venv/
 
 # Data / DB
 server/data/
+agent/queue/
 *.db
 *.sqlite3
 
@@ -21,7 +22,9 @@ server/data/
 *.key
 certs/
 agent/secrets/
-server/keys/
+# The folder itself is in the repository: docker compose mounts it, and would create it as root.
+server/keys/*
+!server/keys/.gitkeep
 .env
 
 # ML generated artifacts (Phase 4)

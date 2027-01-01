@@ -7,10 +7,17 @@ Usage:
     python -m aegis_scanner.main --target 127.0.0.1 \
         --web-url "http://127.0.0.1:5001/user?id=1" \
         --web-url "http://127.0.0.1:5001/search?q=test"
+
+If the server runs with AEGIS_API_KEYS, set AEGIS_API_KEY to one of them. There is no option for it on
+purpose: command lines are visible to others on this machine, and the agent records them.
 """
 import argparse
+import os
+import sys
 from pathlib import Path
 from typing import List, Optional
+
+import requests
 
 from . import bruteforce, jwt_attacks
 from .port_scanner import scan as port_scan
@@ -127,7 +134,13 @@ def main():
 
     # --- Report ---
     if not args.no_report:
-        sent = Reporter(args.server).send(events)
+        try:
+            sent = Reporter(args.server, api_key=os.getenv("AEGIS_API_KEY", "").strip()).send(events)
+        except requests.RequestException as exc:
+            hint = ""
+            if exc.response is not None and exc.response.status_code == 401:
+                hint = "\n         Set AEGIS_API_KEY to one of the server's AEGIS_API_KEYS."
+            sys.exit(f"\n[report] NOT sent, {len(events)} findings are only listed above: {exc}{hint}")
         print(f"\n[report] {sent} findings sent to the Aegis SOC -> {args.server}/api/alerts")
     else:
         print(f"\n[report] skipped (--no-report). {len(events)} findings found.")

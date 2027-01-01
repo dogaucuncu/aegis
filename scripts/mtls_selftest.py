@@ -4,7 +4,8 @@ Proves that the certificates correctly provide mutual authentication (mutual TLS
 without going out to the network layer (and thus without local TLS interception).
 
   - Server: server.pem/key, verifies the client with the CA, CERT_REQUIRED
-  - Client: client.pem/key, verifies the server with the CA (hostname=localhost)
+  - Client: client.pem/key, verifies the server with the CA (hostname=localhost), as strictly as
+    Python's own default (and with it the agent) does
 
 Usage: python scripts/mtls_selftest.py
 """
@@ -30,10 +31,8 @@ def main():
     server_ctx.load_verify_locations(CERTS / "ca.pem")
     server_ctx.verify_mode = ssl.CERT_REQUIRED  # client certificate required
 
-    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx = ssl.create_default_context(cafile=CERTS / "ca.pem")
     client_ctx.load_cert_chain(CERTS / "client.pem", CERTS / "client.key")
-    client_ctx.load_verify_locations(CERTS / "ca.pem")
-    client_ctx.check_hostname = True
 
     c_in, c_out = ssl.MemoryBIO(), ssl.MemoryBIO()
     s_in, s_out = ssl.MemoryBIO(), ssl.MemoryBIO()

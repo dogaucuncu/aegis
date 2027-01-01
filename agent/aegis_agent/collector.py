@@ -8,12 +8,15 @@ Collects:
 """
 import datetime as dt
 import hashlib
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 import psutil
+
+log = logging.getLogger("aegis.agent.collector")
 
 # sshd / common "Failed password for [invalid user ]<user> from <ip>" pattern
 _AUTH_FAIL_RE = re.compile(
@@ -55,7 +58,8 @@ class TelemetryCollector:
         self._flood = None
         if monitor_flood:
             from .flood_detector import FloodDetector
-            self._flood = FloodDetector(window_sec=flood_window, threshold=flood_threshold)
+            self._flood = FloodDetector(window_sec=flood_window, threshold=flood_threshold,
+                                        already_open=self.collect_network())
 
     def _now(self) -> str:
         # Naive UTC isoformat (compatible with the server's canonical format).
@@ -78,7 +82,7 @@ class TelemetryCollector:
                             "username": p.username(), "ppid": p.ppid(),
                         },
                     })
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except (psutil.Error, OSError):  # gone again, not ours to read, or Windows cannot name its user
                 continue
         self._seen_pids = current
         return events
@@ -205,14 +209,17 @@ class TelemetryCollector:
         return events
 
     def collect(self) -> List[Dict]:
-        events = self.collect_new_processes()
-        network = self.collect_network()
-        events += network
-        events += self.collect_file_changes()
-        events += self.collect_auth_failures()
-        events += self.collect_canary()
+        """One round. A source that fails must not take with it what the others have found."""
+        events: List[Dict] = []
+        sources = [self.collect_new_processes, self.collect_network, self.collect_file_changes,
+                   self.collect_auth_failures, self.collect_canary]
         if self._arp is not None:
-            events += self._arp.collect()
+            sources.append(self._arp.collect)
         if self._flood is not None:
-            events += self._flood.analyze(network)
+            sources.append(lambda: self._flood.analyze([e for e in events if e["event_type"] == "network"]))
+        for source in sources:
+            try:
+                events += source()
+            except Exception:
+                log.exception("a telemetry source failed")
         return events

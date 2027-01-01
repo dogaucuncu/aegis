@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
+from aegis_agent.client import SocClient
 from aegis_crypto import keys, tpm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -273,19 +275,20 @@ def agent(client, tmp_path, monkeypatch):
     """Starts the agent's own attestation code against the test server."""
     from aegis_agent import tpm_attest
 
-    def post(url, json=None, headers=None, timeout=None):
+    def post(url, json=None, headers=None, timeout=None, **_tls):
         return client.post(url.removeprefix("http://soc"), json=json, headers=headers)
 
-    monkeypatch.setattr(tpm_attest.requests, "post", post)
+    monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(tpm, "real_pcr_read", lambda selection: None)
     return lambda boot=GOLDEN: tpm_attest.TpmAttestor("ep1", tmp_path / "ak.key", boot)
 
 
 def test_agent_restarted_on_a_tampered_machine_raises_the_alert(client, agent):
-    assert agent().attest("http://soc")["result"] == "pass"  # the first contact enrolls
+    soc = SocClient("http://soc")
+    assert agent().attest(soc)["result"] == "pass"  # the first contact enrolls
     evil = {**GOLDEN, 4: b"Boot manager: evil.efi"}
-    assert agent(evil).attest("http://soc")["result"] == "pcr_drift"
-    assert agent(evil).attest("http://soc")["result"] == "pcr_drift"
+    assert agent(evil).attest(soc)["result"] == "pcr_drift"
+    assert agent(evil).attest(soc)["result"] == "pcr_drift"
     assert "tpm-pcr-drift" in _alert_rule_ids(client)
 
 
@@ -294,15 +297,15 @@ def test_agent_enrolls_with_the_api_key(client, agent, monkeypatch):
 
     monkeypatch.setattr(config, "API_KEYS", {"k1"})
     with pytest.raises(Exception, match="401"):
-        agent().attest("http://soc")
-    assert agent().attest("http://soc", api_key="k1")["result"] == "pass"
+        agent().attest(SocClient("http://soc"))
+    assert agent().attest(SocClient("http://soc", api_key="k1"))["result"] == "pass"
 
 
 def test_agent_does_not_need_the_server_when_it_starts(client, agent, tmp_path, monkeypatch):
     """Enrollment was tried once, at the start: if the server was down then, attestation never worked."""
-    from aegis_agent import main, tpm_attest
+    from aegis_agent import main
 
-    rounds, reach = [], tpm_attest.requests.post
+    rounds, reach = [], requests.post
 
     def post(*args, **kwargs):
         if not rounds:
@@ -317,7 +320,7 @@ def test_agent_does_not_need_the_server_when_it_starts(client, agent, tmp_path, 
     config = tmp_path / "config.yaml"
     config.write_text("server_url: http://soc\nagent_id: ep1\ntpm_attest: true\ntpm_attest_interval: 0\n"
                       f"tpm_ak_key: {(tmp_path / 'ak.key').as_posix()}\n", encoding="utf-8")
-    monkeypatch.setattr(tpm_attest.requests, "post", post)
+    monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(main.TelemetryCollector, "collect", lambda self: [])
     monkeypatch.setattr(main.time, "sleep", sleep)
     monkeypatch.setattr(sys, "argv", ["aegis-agent", "--config", str(config)])

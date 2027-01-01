@@ -222,6 +222,17 @@
   description: "kaynak={data.source} hedef={data.target_ip} sayı={data.connection_count}"
   dedup: "flood|{data.source}|{data.target_ip}"
 
+# The agent could not deliver everything: its queue was full after a long outage, or the server refused
+# an event. Somebody may have cut the endpoint off on purpose; the record from then on is incomplete.
+- id: agent-events-lost
+  event_type: agent_events_lost
+  severity: medium
+  tactic: Defense Evasion
+  technique: T1562.006
+  title: "Ajan kayıtlarında eksik var — {agent_id}"
+  description: "neden={data.reason} olay_türü={data.event_type}"
+  dedup: "lost|{agent_id}|{data.reason}"
+
 # --- Milestone 7: TPM 2.0 measured-boot attestation ---
 # Boot integrity drift: a valid Quote whose PCRs no longer match the enrolled golden baseline.
 # The boot chain changed (firmware/bootloader/kernel/Secure-Boot) — classic bootkit / evil-maid.

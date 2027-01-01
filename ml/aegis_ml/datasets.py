@@ -84,9 +84,14 @@ def load_phishing() -> Tuple[pd.DataFrame, np.ndarray, List[str], str]:
     else:
         df = _synthetic_phishing()
         source = "synthetic"
-    X = pd.DataFrame([features.url_features(u) for u in df["url"]])[features.URL_FEATURES]
-    y = df["label"].astype(int).to_numpy()
-    return X, y, features.URL_FEATURES, source
+    rows, y = [], []
+    for url, label in zip(df["url"], df["label"]):
+        try:
+            rows.append(features.url_features(url))
+        except ValueError:
+            continue  # the lists contain a few that are no addresses, like http://[abc
+        y.append(int(label))
+    return pd.DataFrame(rows)[features.URL_FEATURES], np.array(y), features.URL_FEATURES, source
 
 
 _GOOD_DOMAINS = [

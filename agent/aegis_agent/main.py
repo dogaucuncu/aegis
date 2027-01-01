@@ -1,16 +1,23 @@
 """Aegis agent — periodic collection loop (plain or secure mode)."""
 import argparse
 import logging
+import os
+import re
 import time
 from pathlib import Path
 
+import requests
 import yaml
 
+from .client import SocClient
 from .collector import TelemetryCollector
+from .outbox import Outbox
 from .sender import Sender
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [aegis-agent] %(levelname)s %(message)s")
 log = logging.getLogger("aegis.agent")
+
+BASE_DIR = Path(__file__).resolve().parent.parent  # agent/; relative paths in the config start here
 
 
 def load_config(path: str) -> dict:
@@ -21,26 +28,37 @@ def load_config(path: str) -> dict:
     return {}
 
 
-def build_sender(cfg: dict, server_url: str, agent_id: str):
+def build_client(cfg: dict, server_url: str) -> SocClient:
+    """The API key is for a server that runs with AEGIS_API_KEYS; the environment wins over the file."""
+    api_key = os.getenv("AEGIS_API_KEY") or str(cfg.get("api_key") or "")
+    return SocClient(server_url, api_key=api_key.strip(), tls=cfg.get("tls"))
+
+
+def build_sender(cfg: dict, client: SocClient, agent_id: str):
     """Signed+encrypted sender if mode=secure, otherwise the plain sender."""
     if cfg.get("mode") == "secure":
         from .secure_sender import SecureSender
 
-        base = Path(__file__).resolve().parent.parent  # agent/
-        tls = cfg.get("tls", {}) or {}
         return SecureSender(
-            server_url,
+            client,
             agent_id,
-            private_key_path=str(base / cfg["private_key"]),
-            x25519_key_path=str(base / cfg["x25519_key"]),
-            server_x25519_pub_path=str(base / cfg["server_x25519_pub"]),
-            ca_cert=tls.get("ca_cert"),
-            client_cert=tls.get("client_cert"),
-            client_key=tls.get("client_key"),
+            private_key_path=str(BASE_DIR / cfg["private_key"]),
+            x25519_key_path=str(BASE_DIR / cfg["x25519_key"]),
+            server_x25519_pub_path=str(BASE_DIR / cfg["server_x25519_pub"]),
             use_pfs=cfg.get("pfs", False),
-            pin_sha256=tls.get("pin_sha256"),
         )
-    return Sender(server_url, agent_id)
+    return Sender(client, agent_id)
+
+
+def build_outbox(cfg: dict, agent_id: str) -> Outbox:
+    """One file per agent: several of them may run from the same folder."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", agent_id)
+    return Outbox(BASE_DIR / cfg.get("queue_file", f"queue/{name}.jsonl"))
+
+
+def reason(exc: requests.RequestException) -> str:
+    """With the server's own words, if there are any: a wrong API key, an agent it does not know ..."""
+    return f"{exc} {exc.response.text[:200] if exc.response is not None else ''}".strip()
 
 
 def main():
@@ -66,7 +84,9 @@ def main():
         flood_threshold=cfg.get("flood_threshold", 50),
         canary_paths=cfg.get("canary_paths"),
     )
-    sender = build_sender(cfg, server_url, agent_id)
+    client = build_client(cfg, server_url)
+    sender = build_sender(cfg, client, agent_id)
+    outbox = build_outbox(cfg, agent_id)
     mode = cfg.get("mode", "plain")
 
     # Optional TPM 2.0 measured-boot attestation (Milestone 7), on its own cadence, so boot tampering
@@ -77,23 +97,24 @@ def main():
     if cfg.get("tpm_attest"):
         from .tpm_attest import TpmAttestor
 
-        base = Path(__file__).resolve().parent.parent  # agent/
-        attestor = TpmAttestor(agent_id, base / cfg.get("tpm_ak_key", "secrets/ak_ed25519.key"))
+        attestor = TpmAttestor(agent_id, BASE_DIR / cfg.get("tpm_ak_key", "secrets/ak_ed25519.key"))
 
     log.info("%s -> %s (mode=%s, every %ss)", agent_id, server_url, mode, interval)
     while True:
         # The collection loop must be resilient: a single failed round must not crash the agent.
         try:
-            events = collector.collect()
-            sent = sender.send(events)
+            sent = outbox.deliver(collector.collect(), sender.send, seconds=interval)
             if sent:
                 log.info("%s events sent", sent)
+        except requests.RequestException as exc:
+            log.warning("not delivered, %s events are waiting: %s", len(outbox), reason(exc))
         except Exception:
-            log.exception("collection/send round failed")
+            log.exception("collection/send round failed, %s events are waiting", len(outbox))
         if attestor is not None and (time.time() - last_attest) >= attest_interval:
             try:
-                res = attestor.attest(server_url, api_key=cfg.get("api_key"))
-                log.info("TPM attestation: %s", res.get("result"))
+                log.info("TPM attestation: %s", attestor.attest(client).get("result"))
+            except requests.RequestException as exc:
+                log.warning("TPM attestation: no answer from the server: %s", reason(exc))
             except Exception:
                 log.exception("TPM attestation round failed")
             last_attest = time.time()

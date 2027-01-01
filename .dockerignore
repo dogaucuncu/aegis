@@ -18,6 +18,7 @@ ml/data
 certs
 server/keys
 agent/secrets
+agent/queue
 *.db
 *.sqlite3
 graphify-out

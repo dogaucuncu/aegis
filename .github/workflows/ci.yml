@@ -99,14 +99,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
       - name: Build and start the stack
-        run: docker compose up -d --build --wait --wait-timeout 300
+        run: |
+          echo "AEGIS_UID=$(id -u)" > .env
+          docker compose up -d --build --wait --wait-timeout 300
 
       - name: Probe every service
         run: |
           curl -fsS http://127.0.0.1:8000/health
           curl -fsS http://127.0.0.1:8001/health
           curl -fsS -o /dev/null http://127.0.0.1:8080/
+
+      - name: No container runs as root
+        run: |
+          for service in soc ml ui; do
+            uid=$(docker compose exec -T "$service" id -u)
+            echo "$service: uid $uid"
+            test "$uid" -ne 0
+          done
+
+      - name: Secure mode with the mounted keys
+        run: |
+          pip install -q -e crypto requests
+          python scripts/provision_agent.py --agent-id agent-local
+          python scripts/secure_demo.py
 
       - name: Container logs
         if: failure()

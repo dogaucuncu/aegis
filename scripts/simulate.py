@@ -6,13 +6,7 @@ Usage:
 """
 import argparse
 
-import requests
-
-
-def post(url, events):
-    resp = requests.post(url + "/api/ingest", json={"events": events}, timeout=10)
-    resp.raise_for_status()
-    return resp.json()
+from soc_client import post_events as post
 
 
 def main():

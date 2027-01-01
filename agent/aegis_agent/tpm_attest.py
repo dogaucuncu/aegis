@@ -10,9 +10,10 @@ import logging
 from pathlib import Path
 from typing import Dict, Optional
 
-import requests
 from aegis_crypto import keys, tpm
 from cryptography.hazmat.primitives import serialization
+
+from .client import SocClient
 
 log = logging.getLogger("aegis.agent.tpm")
 
@@ -78,50 +79,28 @@ class TpmAttestor:
         return tpm.make_quote(self._ak, nonce, self.measure(tamper))
 
     # --- SOC handshake ---
-    def enroll(
-        self, soc_url: str, api_key: Optional[str] = None, timeout: float = 10.0
-    ) -> dict:
+    def enroll(self, client: SocClient) -> dict:
         pcrs = self.measure()
-        headers = {"X-API-Key": api_key} if api_key else {}
-        r = requests.post(
-            soc_url.rstrip("/") + "/api/attest/enroll",
-            json={
-                "agent_id": self.agent_id,
-                "ak_pubkey": self.ak_pubkey_pem(),
-                "pcrs": pcrs,
-                "selection": sorted(pcrs),
-            },
-            headers=headers,
-            timeout=timeout,
-        )
+        r = client.post("/api/attest/enroll", {
+            "agent_id": self.agent_id,
+            "ak_pubkey": self.ak_pubkey_pem(),
+            "pcrs": pcrs,
+            "selection": sorted(pcrs),
+        })
         r.raise_for_status()
         return r.json()
 
-    def attest(
-        self,
-        soc_url: str,
-        tamper: Optional[Dict[int, bytes]] = None,
-        timeout: float = 10.0,
-        api_key: Optional[str] = None,
-    ) -> dict:
-        base = soc_url.rstrip("/")
-
+    def attest(self, client: SocClient, tamper: Optional[Dict[int, bytes]] = None) -> dict:
         def challenge():
-            return requests.post(
-                base + "/api/attest/challenge", json={"agent_id": self.agent_id}, timeout=timeout
-            )
+            return client.post("/api/attest/challenge", {"agent_id": self.agent_id})
 
         r = challenge()
         if r.status_code == 404:  # first contact, or an administrator removed the old baseline
-            self.enroll(soc_url, api_key, timeout)
+            self.enroll(client)
             log.info("TPM attestation enrolled (golden baseline)")
             r = challenge()
         r.raise_for_status()
         quote = self.build_quote(r.json()["nonce"], tamper)
-        r = requests.post(
-            base + "/api/attest/quote",
-            json={"agent_id": self.agent_id, "quote": quote},
-            timeout=timeout,
-        )
+        r = client.post("/api/attest/quote", {"agent_id": self.agent_id, "quote": quote})
         r.raise_for_status()
         return r.json()

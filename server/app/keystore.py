@@ -8,6 +8,7 @@ On the server:
 The AES key is not stored on disk; it is derived via ECDH(server_priv, agent_pub) + HKDF.
 The keys are generated with `scripts/provision_agent.py`.
 """
+import logging
 import os
 import re
 from pathlib import Path
@@ -17,6 +18,8 @@ from aegis_crypto import derive_aes_key, keys
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .config import BASE_DIR
+
+log = logging.getLogger("aegis.keystore")
 
 SERVER_KEYS_DIR = BASE_DIR / "keys"
 KEYS_DIR = SERVER_KEYS_DIR / "agents"
@@ -50,7 +53,11 @@ def server_x25519_private():
         keys.save_x25519_private(priv, priv_path)
         keys.save_x25519_public(priv, SERVER_KEYS_DIR / "server_x25519.pub")
         return priv
-    return keys.load_x25519_private(priv_path)
+    try:
+        return keys.load_x25519_private(priv_path)
+    except PermissionError:
+        log.error("%s: only its owner may read it. In Docker, set AEGIS_UID to the owner's user id", priv_path)
+        raise
 
 
 def load_agent_pubkey(agent_id: str) -> Optional[Ed25519PublicKey]:

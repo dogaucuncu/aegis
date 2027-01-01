@@ -14,7 +14,7 @@ import json
 import sys
 from pathlib import Path
 
-import requests
+from soc_client import post_events
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agent"))
@@ -55,9 +55,7 @@ def main():
     for e in events:
         e["agent_id"] = "agent-mitm-lab"
     print(f"[arp-sim] detector produced {len(events)} arp_change event(s)")
-    resp = requests.post(url + "/api/ingest", json={"events": events}, timeout=10)
-    resp.raise_for_status()
-    print("[arp-sim] SOC:", resp.json(), "-> view:", url + "/api/alerts")
+    print("[arp-sim] SOC:", post_events(url, events), "-> view:", url + "/api/alerts")
 
 
 if __name__ == "__main__":

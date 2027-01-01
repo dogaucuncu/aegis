@@ -7,16 +7,19 @@ path traversal, SSRF, IDOR, CSRF, and web-LLM prompt injection.
 Educational — it demonstrates the detection logic, not a replacement for ZAP/Burp. Every
 finding carries a MITRE ATT&CK (or OWASP-LLM) tag so the SOC can map the resulting alert.
 """
+import html
 from typing import Dict, List, Optional
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse, urlunparse
 
 import requests
 
 # --- SQLi ---
 SQLI_PAYLOADS = ["'", '"', "' OR '1'='1", "1' OR '1'='1' -- "]
 SQL_ERROR_SIGNATURES = [
-    "sql error", "sqlite", "syntax error", "unrecognized token",
-    "no such column", "operationalerror", "you have an error in your sql",
+    "sql error", "sqlite", "unrecognized token", "no such column", "operationalerror",
+    "you have an error in your sql", "syntax error in sql",
+    # "syntax error" alone could come from a shell or a template: as SQLite and as PostgreSQL write it
+    '": syntax error', "syntax error at or near", "quoted string at or near",
 ]
 # --- XSS / open redirect ---
 XSS_PAYLOAD = "<svg/onload=alert('aegisXSS')>"
@@ -79,19 +82,32 @@ def _get(url: str, timeout: float, allow_redirects: bool = True):
 
 # ---------------- per-parameter detectors ----------------
 def _sqli(url: str, param: str, timeout: float) -> List[Dict]:
+    """Both checks compare with the page as it normally is: it may talk about SQL, or change by itself."""
+    def page(value: str, payload: str = ""):
+        """(status, text) for value + payload. Where the page repeats its input (as it is, HTML-escaped or
+        in a link) the payload is taken out again: it would be a difference that says nothing."""
+        r = _get(_with_param(url, param, value + payload), timeout)
+        if r is None:
+            return None
+        return r.status_code, html.unescape(unquote_plus(r.text)).replace(value + payload, value)
+
+    original = parse_qs(urlparse(url).query).get(param, [""])[0]
+    normal = page(original)
+    if normal is None:
+        return []
+    signatures = [sig for sig in SQL_ERROR_SIGNATURES if sig not in normal[1].lower()]
     for payload in SQLI_PAYLOADS:
         r = _get(_with_param(url, param, payload), timeout)
-        if r is not None and any(sig in r.text.lower() for sig in SQL_ERROR_SIGNATURES):
+        if r is not None and any(sig in html.unescape(r.text).lower() for sig in signatures):
             return [_finding("sqli", url, param, payload, "SQL error reflected (error-based)")]
-    # Boolean-based blind: a TRUE vs FALSE condition yields different responses. We strip the
-    # injected payload from each body first, so mere reflection (which differs trivially because
-    # the payloads differ) does not trigger a false positive — only a real data-dependent change.
-    true_p, false_p = "1' AND '1'='1", "1' AND '1'='2"
-    rt = _get(_with_param(url, param, true_p), timeout)
-    rf = _get(_with_param(url, param, false_p), timeout)
-    if rt is not None and rf is not None and rt.status_code == 200 == rf.status_code:
-        if rt.text.replace(true_p, "") != rf.text.replace(false_p, ""):
-            return [_finding("sqli", url, param, f"{true_p}  vs  {false_p}",
+    # Boolean-based blind: with a condition that is TRUE the page stays as it was, with one that is FALSE
+    # it changes. Asked twice, in turns, so that a clock or a random token on the page cannot pass for it.
+    true_p, false_p = "' AND '1'='1", "' AND '1'='2"
+    for value in dict.fromkeys((original, "1")):  # for a value that is not in the database nothing changes
+        normal, true_page, false_page, true_again, false_again = (
+            page(value, payload) for payload in ("", true_p, false_p, true_p, false_p))
+        if normal == true_page == true_again and false_page == false_again and false_page not in (normal, None):
+            return [_finding("sqli", url, param, f"{value}{true_p}  vs  {value}{false_p}",
                              "Boolean-blind: TRUE/FALSE conditions differ")]
     return []
 
