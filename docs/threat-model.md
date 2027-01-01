@@ -25,14 +25,17 @@ attacker capabilities, countermeasures and known limitations.
 | Password guessing / account enumeration | Attempts are counted atomically before the check (parallel guesses get no extra tries); unknown names answer and time like real ones |
 | TOTP code reuse | Each code is accepted once |
 | Log tampering | SHA-256 hash chain (tamper-evident) + signature verification; the last hash is recorded separately, so deleting the newest events shows as well |
+| Endpoint cut off from the server before the attack | The agent keeps its events, also on disk, and delivers them later with their own time; if its queue was full the server raises an alert |
 | Bootkit that waits for the agent to restart | The TPM baseline is accepted once; only an administrator on the server can remove it |
 | Auto-response turned against a legitimate user | An address is blocked only if it reached the rule's threshold on its own |
 | Request flood (DoS) | Per-IP rate limit (configurable) |
 | Unauthorized origin | CORS allowlist |
 
 ## Known limitations / out of scope
-- Live end-to-end mTLS was verified only with an in-memory test (`scripts/mtls_selftest.py`)
-  due to TLS interception (Norton) on the development machine.
+- mTLS over a real connection is tested in `tests/test_agent_tls.py`, but not on the development
+  machine, whose antivirus (Norton) intercepts TLS; there `scripts/mtls_selftest.py` checks the
+  certificates in memory.
+- Somebody with administrator rights on an endpoint can stop the agent or delete its queue.
 - The hash chain has no secret key, and its last hash is stored in the same database: it catches an
   edited or deleted row, not somebody who can write to the whole database and recomputes the chain.
 - The hash chain is global; a multi-process/distributed deployment requires row-level DB locking

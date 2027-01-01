@@ -16,6 +16,13 @@ SUSPICIOUS_WORDS = [
 _IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 _VOWELS = set("aeiou")
 
+# What registries use below a country code (com.tr, co.uk): the registered name stands one label further
+# left. Those that at least ten countries have in the Public Suffix List, and all of Turkey's.
+_REGISTRY_NAMES = frozenset("""
+    ac asso biz co com edu gob gov go info int me mil name net nom or org pro sch tm tv web
+    av bbs bel dr gen k12 kep nc pol tel tsk
+""".split())
+
 URL_FEATURES: List[str] = [
     "url_length", "num_dots", "num_hyphens", "num_at", "num_digits",
     "has_ip", "is_http", "num_subdomains", "has_suspicious_word",
@@ -48,9 +55,11 @@ def _shannon_entropy(s: str) -> float:
 
 
 def domain_features(domain: str) -> Dict[str, float]:
-    """String-statistics of a domain's second-level label (random DGA names score high entropy)."""
-    host = domain.lower().strip().split("/")[0]
+    """String-statistics of a domain's registered label (random DGA names score high entropy)."""
+    host = domain.lower().strip().split("/")[0].rstrip(".")
     parts = host.split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in _REGISTRY_NAMES:
+        parts[-2:] = [".".join(parts[-2:])]  # the ending is "com.tr", not "tr"
     label = parts[-2] if len(parts) >= 2 else parts[0]
     n = max(len(label), 1)
     digits = sum(c.isdigit() for c in label)

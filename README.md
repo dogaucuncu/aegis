@@ -135,6 +135,9 @@ F:\aegis\agent\.venv\Scripts\python.exe scripts\secure_demo.py
 # 3) Re-verify the signatures stored in the repository
 #    GET http://127.0.0.1:8000/api/crypto/verify-signatures
 ```
+On Linux and macOS only their owner can read the private keys (mode `0600`). Files from before this was
+so keep their old mode: `chmod 600 agent/secrets/*.key server/keys/*.key certs/*.key`. On Windows there
+are no such modes, the rights of the folder count.
 
 Run the agent **live** in secure mode (ready-made config):
 ```powershell
@@ -160,9 +163,14 @@ cd F:\aegis\server
 uvicorn app.main:app --port 8443 --ssl-keyfile ..\certs\server.key `
   --ssl-certfile ..\certs\server.pem --ssl-ca-certs ..\certs\ca.pem --ssl-cert-reqs 2
 ```
+The agent needs the certificates in its config, see [agent/README.md](agent/README.md#mtls).
+> ⚠️ **"Missing Authority Key Identifier":** certificates made by an older `gen_certs.py` are refused by
+> every client on Python 3.13. Generate them again.
+
 > ⚠️ **Note:** On this machine Norton intercepts and re-signs localhost TLS too, so a client
 > going over the network cannot verify the server certificate with `verify=ca.pem`.
-> `mtls_selftest.py` bypasses this interception (in-memory) to prove the logic is correct.
+> `mtls_selftest.py` bypasses this interception (in-memory) to prove the logic is correct;
+> `tests/test_agent_tls.py` runs the agent over a real TLS connection.
 
 ## TPM 2.0 measured-boot attestation (Milestone 7 — hardware root of trust)
 Aegis can prove an endpoint's **boot integrity** to the SOC. Measured boot records each stage
@@ -285,6 +293,10 @@ The compose stack uses a persistent `pgdata` volume, `pg_isready`/`/health` heal
 Settings come from a `.env` file next to `docker-compose.yml` (copy [.env.example](.env.example)). The
 server reads the same file when it runs without Docker.
 
+No container runs as root. Secure mode works as without Docker: `scripts/provision_agent.py` writes the
+keys to `server/keys`, which the server sees read-only. On Linux, if `id -u` does not print 1000, put
+that number as `AEGIS_UID` into `.env`; otherwise the server cannot read its key.
+
 Ports are published on **127.0.0.1 only**, because the API has no authentication while
 `AEGIS_API_KEYS` is empty. To reach it from another machine, set `AEGIS_API_KEYS` (and
 `AEGIS_REQUIRE_AUTH_READS=1`) in `.env` and put a TLS reverse proxy in front.
@@ -309,6 +321,9 @@ py -3.13 -m venv .venv-dev
 - **API security:** `AEGIS_API_KEYS` (X-API-Key, constant-time compare, shown in `/docs`),
   `AEGIS_REQUIRE_AUTH_READS` (also gate read endpoints), `AEGIS_CORS_ORIGINS`,
   `AEGIS_RATE_LIMIT_PER_MIN` — copy [.env.example](.env.example) to `.env` and edit it there.
+  With keys set, everything that sends events needs one in its environment variable `AEGIS_API_KEY`:
+  agents, the scanner, the honeypot and the demo scripts. Give each its own, so that the audit log
+  tells them apart and you can withdraw one without touching the others.
 - **Operations:** `GET /health` (DB ping, for liveness probes); `X-Request-ID` correlation id on
   every response. Alert changes, blocks (by hand and automatic), unblocks and TPM enrollments are
   written to an audit log, with the place of the API key that was used (`key#1` is the first one in

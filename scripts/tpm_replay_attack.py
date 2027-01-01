@@ -16,11 +16,10 @@ Usage:
     python scripts/tpm_replay_attack.py --soc http://127.0.0.1:8000
 """
 import argparse
-import os
 import secrets
 
-import requests
 from aegis_crypto import keys, tpm
+from soc_client import call
 
 # A new endpoint for every run: the server accepts only one baseline per endpoint, and the soft-TPM
 # starts with a new key each time.
@@ -57,17 +56,11 @@ def _pubkey_pem(priv):
 
 
 def _challenge(soc):
-    return requests.post(
-        soc + "/api/attest/challenge", json={"agent_id": AGENT_ID}, timeout=10
-    ).json()["nonce"]
+    return call("post", soc, "/api/attest/challenge", json={"agent_id": AGENT_ID})["nonce"]
 
 
 def _submit(soc, quote):
-    r = requests.post(
-        soc + "/api/attest/quote", json={"agent_id": AGENT_ID, "quote": quote}, timeout=10
-    )
-    r.raise_for_status()
-    return r.json()
+    return call("post", soc, "/api/attest/quote", json={"agent_id": AGENT_ID, "quote": quote})
 
 
 def main():
@@ -77,23 +70,15 @@ def main():
     soc = args.soc.rstrip("/")
 
     ak = keys.generate_ed25519()  # the endpoint's genuine Attestation Key
-    api_key = os.getenv("AEGIS_API_KEY")
-    headers = {"X-API-Key": api_key} if api_key else {}
 
     # Enroll the golden baseline (trusted provisioning step).
-    r = requests.post(
-        soc + "/api/attest/enroll",
-        json={
-            "agent_id": AGENT_ID,
-            "ak_pubkey": _pubkey_pem(ak),
-            "pcrs": _measure(GOLDEN),
-            "selection": SELECTION,
-        },
-        headers=headers,
-        timeout=10,
-    )
-    r.raise_for_status()
-    print(f"[enroll] golden baseline of {AGENT_ID} recorded ({r.json()['pcrs']} PCRs)\n")
+    enrolled = call("post", soc, "/api/attest/enroll", json={
+        "agent_id": AGENT_ID,
+        "ak_pubkey": _pubkey_pem(ak),
+        "pcrs": _measure(GOLDEN),
+        "selection": SELECTION,
+    })
+    print(f"[enroll] golden baseline of {AGENT_ID} recorded ({enrolled['pcrs']} PCRs)\n")
 
     # 1) Honest attestation -> pass.
     nonce = _challenge(soc)

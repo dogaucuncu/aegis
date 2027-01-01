@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-for pkg_dir in ["server", "ml", "scanner", "agent"]:
+for pkg_dir in ["server", "ml", "scanner", "agent", "scripts"]:
     sys.path.insert(0, str(ROOT / pkg_dir))
 
 # Run the server with an isolated temporary SQLite (BEFORE the app is imported). CI runs the suite a

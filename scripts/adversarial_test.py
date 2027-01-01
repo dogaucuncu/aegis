@@ -11,7 +11,7 @@ import argparse
 import sys
 from pathlib import Path
 
-import requests
+from soc_client import post_events
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ml"))
@@ -42,10 +42,8 @@ def main():
           f"evasion_rate={report['evasion_rate']} robustness={report['robustness']}")
 
     if report["evasion_rate"] >= args.threshold:
-        event = {"agent_id": "ml-engine", "event_type": "ml_evasion",
-                 "data": {"model": "phishing", **report}}
-        resp = requests.post(args.soc + "/api/ingest", json={"events": [event]}, timeout=10)
-        resp.raise_for_status()
+        post_events(args.soc, [{"agent_id": "ml-engine", "event_type": "ml_evasion",
+                                "data": {"model": "phishing", **report}}])
         print(f"[adversarial] evasion rate >= {args.threshold} -> ml_evasion alert sent to {args.soc}")
     else:
         print("[adversarial] model is robust against these probes (no alert).")

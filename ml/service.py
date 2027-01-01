@@ -3,12 +3,14 @@
 Run:  uvicorn service:app --port 8001   (from the ml/ directory)
 Train the models first:  python -m aegis_ml.train
 """
+import json
 from contextlib import asynccontextmanager
-from typing import Dict, Optional
+from typing import Annotated, Dict, Optional
 
-from aegis_ml import serve
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from aegis_ml import features, serve
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from pydantic import AfterValidator, BaseModel, Field
 
 _models: Dict[str, Optional[dict]] = {"nids": None, "phishing": None, "ueba": None, "dga": None}
 
@@ -26,16 +28,33 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Aegis ML Engine", version="0.1.0", lifespan=lifespan)
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exc: RequestValidationError) -> Response:
+    """FastAPI's own handler repeats the rejected input and fails with a 500 if that is NaN or Infinity."""
+    errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+    body = json.dumps({"detail": errors}, default=str)
+    return Response(body, status_code=422, media_type="application/json")
+
+
+def _address(url: str) -> str:
+    features.url_features(url)  # a ValueError, and with it a 422, for something like http://[abc
+    return url
+
+
+# The models calculate with 32 bits: not every number fits, and NaN and Infinity never do.
+Number = Annotated[float, Field(ge=-1e30, le=1e30, allow_inf_nan=False)]
+
+
 class UrlIn(BaseModel):
-    url: str
+    url: Annotated[str, AfterValidator(_address)]
 
 
 class FlowIn(BaseModel):
-    features: Dict[str, float]
+    features: Dict[str, Number]
 
 
 class LoginIn(BaseModel):
-    context: Dict[str, float]
+    context: Dict[str, Number]
 
 
 class DomainIn(BaseModel):

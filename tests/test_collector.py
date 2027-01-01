@@ -1,4 +1,6 @@
 """Agent collector tests: FIM (file integrity) + auth-log failed-login tail."""
+from contextlib import nullcontext
+
 from aegis_agent.collector import TelemetryCollector
 
 
@@ -41,3 +43,36 @@ def test_no_watch_no_events(tmp_path):
     col = TelemetryCollector()
     assert col.collect_file_changes() == []
     assert col.collect_auth_failures() == []
+
+
+def test_a_failing_source_does_not_take_the_others_with_it(tmp_path, monkeypatch):
+    decoy = tmp_path / "passwords.txt"
+    decoy.write_text("decoy")
+    col = TelemetryCollector(canary_paths=[str(decoy)])
+
+    def broken():
+        raise RuntimeError("the system refused to answer")
+
+    monkeypatch.setattr(col, "collect_network", broken)
+    decoy.write_text("touched")
+    assert "canary_triggered" in {e["event_type"] for e in col.collect()}
+
+
+def test_a_process_that_cannot_be_read_does_not_hide_the_others(monkeypatch):
+    """It was tried again in every round, and every time the round ended there."""
+    from aegis_agent import collector
+
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def __getattr__(self, name):
+            if self.pid == 2 and name == "username":
+                raise OSError(1332, "No mapping between account names and security IDs was done")
+            return {"cmdline": lambda: ["x"], "oneshot": nullcontext}.get(name, lambda: name)
+
+    monkeypatch.setattr(collector.psutil, "pids", lambda: [1])
+    col = TelemetryCollector()
+    monkeypatch.setattr(collector.psutil, "pids", lambda: [1, 2, 3])
+    monkeypatch.setattr(collector.psutil, "Process", Process)
+    assert [e["data"]["pid"] for e in col.collect_new_processes()] == [3]

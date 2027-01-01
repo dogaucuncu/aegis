@@ -1,5 +1,7 @@
 """ML tests: feature extraction, model quality, scoring."""
+import pytest
 from aegis_ml import adversarial, datasets, features, serve
+from fastapi.testclient import TestClient
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score
@@ -138,3 +140,80 @@ def test_ml_dga_and_evasion_rules(client):
     ]})
     ids = {a["rule_id"] for a in client.get("/api/alerts").json()}
     assert "ml-dga" in ids and "ml-evasion" in ids
+
+
+@pytest.mark.parametrize("domain", [
+    "kq3x9zr7vw2htb8s.com.tr", "kq3x9zr7vw2htb8s.co.uk", "kq3x9zr7vw2htb8s.com.tr.", "kq3x9zr7vw2htb8s.bel.tr",
+])
+def test_names_below_a_country_code_are_judged_by_the_registered_part(domain):
+    """It looked at "com" of .com.tr: the same random name had a score of 0.95 with .com and 0.03 there."""
+    assert features.domain_features(domain) == features.domain_features("kq3x9zr7vw2htb8s.com")
+
+
+@pytest.mark.parametrize("domain,same_as", [
+    ("www.securecloud.com.tr", "www.securecloud.com"),  # one subdomain in both cases
+    ("com.tr", "com.com"), ("securecloud.de", "securecloud.com"), ("a.securecloud.de", "a.securecloud.com"),
+])
+def test_the_ending_is_not_taken_for_a_subdomain(domain, same_as):
+    assert features.domain_features(domain) == features.domain_features(same_as)
+
+
+def test_dga_model_sees_names_below_a_country_code():
+    bundle, _f1 = _train_dga()
+    assert serve.score_domain(bundle, "kq3x9zr7vw2htb8s.com.tr")["label"] == "dga"
+    assert serve.score_domain(bundle, "securecloud.com.tr")["label"] == "benign"
+
+
+@pytest.fixture(scope="module")
+def ml_service():
+    """The scoring API itself, with models trained here."""
+    import service
+
+    phishing, names, _f1 = _train_phishing()
+    X, y, nids_names, _src = datasets._synthetic_nids(400)
+    nids = Pipeline([
+        ("scaler", StandardScaler()), ("clf", RandomForestClassifier(n_estimators=10, random_state=0)),
+    ]).fit(X, y)
+    models = {"phishing": {"model": phishing, "feature_names": names},
+              "nids": {"model": nids, "feature_names": nids_names}, "ueba": _train_ueba()[0], "dga": _train_dga()[0]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(serve, "load", models.get)
+        with TestClient(service.app, raise_server_exceptions=False) as client:
+            yield client
+
+
+@pytest.mark.parametrize("url", ["http://[abc", "http://[1.2.3.4]/login", "[abc", "http://a]b/"])
+def test_an_address_that_is_none_is_refused(ml_service, url):
+    answer = ml_service.post("/score/url", json={"url": url})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["detail"]
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999", "1e300", "-1e39"])
+@pytest.mark.parametrize("path,field", [("/score/flow", "features"), ("/score/login", "context")])
+def test_numbers_the_model_cannot_take_are_refused(ml_service, path, field, number):
+    """Python reads NaN and Infinity from JSON, and the answer that refuses them cannot contain them."""
+    name = {"features": "count", "context": "failed_count"}[field]
+    answer = ml_service.post(path, content=f'{{"{field}": {{"{name}": {number}}}}}',
+                             headers={"Content-Type": "application/json"})
+    assert answer.status_code == 422, answer.text
+    assert name in answer.text
+
+
+def test_the_service_still_scores(ml_service):
+    for path, body in [
+        ("/score/url", {"url": "paypal.secure-login.verify.tk/login"}), ("/score/url", {"url": "http://[::1]/"}),
+        ("/score/domain", {"domain": "kq3x9zr7vw2htb8s.com.tr"}), ("/score/domain", {"domain": ""}),
+        ("/score/flow", {"features": {"count": 1e12, "serror_rate": 1}}), ("/score/login", {"context": {"hour": 3}}),
+    ]:
+        answer = ml_service.post(path, json=body)
+        assert answer.status_code == 200, (path, body, answer.text)
+        assert 0 <= answer.json()["score"] <= 1
+
+
+def test_one_broken_address_does_not_end_the_training(tmp_path, monkeypatch):
+    """Lists of phishing links contain some that cannot be parsed."""
+    (tmp_path / "phishing.csv").write_text("url,label\nhttp://a.tk/login,1\nhttp://[abc,1\nhttps://github.com/,0\n")
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    X, y, _names, src = datasets.load_phishing()
+    assert (len(X), list(y), src) == (2, [1, 0], "real(csv)")

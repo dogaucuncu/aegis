@@ -12,6 +12,7 @@ import socket
 import threading
 
 import requests
+from soc_client import post_events
 
 
 def _handle(conn: socket.socket, addr, soc: str, port: int) -> None:
@@ -26,14 +27,14 @@ def _handle(conn: socket.socket, addr, soc: str, port: int) -> None:
     finally:
         conn.close()
     try:
-        requests.post(soc.rstrip("/") + "/api/ingest", json={"events": [{
+        post_events(soc, [{
             "agent_id": "honeypot", "event_type": "canary_triggered",
             "data": {"token": f"honeypot:{port}", "kind": "service", "source_ip": ip,
                      "port": port, "probe": probe[:80].decode("latin1", "ignore")},
-        }]}, timeout=5)
-    except requests.RequestException:
-        pass
-    print(f"[honeypot] connection from {ip} -> canary_triggered reported")
+        }])
+        print(f"[honeypot] connection from {ip} -> canary_triggered reported")
+    except requests.RequestException as exc:
+        print(f"[honeypot] connection from {ip} -> NOT reported to the SOC: {exc}")
 
 
 def main():

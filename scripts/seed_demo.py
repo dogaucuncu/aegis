@@ -6,7 +6,7 @@ Usage: python scripts/seed_demo.py --server http://127.0.0.1:8000
 """
 import argparse
 
-import requests
+from soc_client import post_events
 
 
 def main():
@@ -54,9 +54,7 @@ def main():
          "data": {"source": "flow-10.0.0.5", "score": 0.98, "note": "high count/serror"}},
     ]
 
-    resp = requests.post(args.server.rstrip("/") + "/api/ingest", json={"events": events}, timeout=15)
-    resp.raise_for_status()
-    result = resp.json()
+    result = post_events(args.server, events)
     print(f"[seed] {result['ingested']} events, {result['alerts_created']} alerts created.")
     print(f"[seed] Dashboard: {args.server}  |  Alerts: {args.server}/api/alerts")
 

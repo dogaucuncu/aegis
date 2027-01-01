@@ -22,6 +22,17 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 )
 
 
+def _for_the_owner(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def write_secret(path: str | Path, data: bytes) -> None:
+    """Write a file that only its owner can read. Windows has no such bits: there the folder decides."""
+    with open(path, "wb", opener=_for_the_owner) as f:
+        os.chmod(path, 0o600)  # one that is already there would keep its old mode
+        f.write(data)
+
+
 def generate_ed25519() -> Ed25519PrivateKey:
     return Ed25519PrivateKey.generate()
 
@@ -32,7 +43,7 @@ def save_private_key(key: Ed25519PrivateKey, path: str | Path) -> None:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
-    Path(path).write_bytes(pem)
+    write_secret(path, pem)
 
 
 def save_public_key(key: Ed25519PrivateKey, path: str | Path) -> None:
@@ -62,7 +73,7 @@ def save_x25519_private(key: X25519PrivateKey, path: str | Path) -> None:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
-    Path(path).write_bytes(pem)
+    write_secret(path, pem)
 
 
 def save_x25519_public(key: X25519PrivateKey, path: str | Path) -> None:
@@ -90,7 +101,9 @@ def rotate_x25519(priv_path: str | Path, pub_path: str | Path) -> X25519PrivateK
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     for p in (priv_path, pub_path):
         if p.exists():
-            p.replace(p.with_name(p.name + f".{stamp}.bak"))
+            archived = p.replace(p.with_name(p.name + f".{stamp}.bak"))
+            if p == priv_path:
+                archived.chmod(0o600)
     new = generate_x25519()
     save_x25519_private(new, priv_path)
     save_x25519_public(new, pub_path)
@@ -102,7 +115,7 @@ def generate_aes_key() -> bytes:
 
 
 def save_aes_key(key: bytes, path: str | Path) -> None:
-    Path(path).write_text(base64.b64encode(key).decode(), encoding="utf-8")
+    write_secret(path, base64.b64encode(key))
 
 
 def load_aes_key(path: str | Path) -> bytes:

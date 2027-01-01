@@ -17,16 +17,12 @@ import sys
 from pathlib import Path
 
 import requests
+from soc_client import call, headers
+from soc_client import post_events as _post_events
 
 # Make the scanner package importable so the demo uses the real red-team module.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
 from aegis_scanner import bruteforce  # noqa: E402
-
-
-def _post_events(server, events):
-    r = requests.post(f"{server}/api/ingest", json={"events": events}, timeout=10)
-    r.raise_for_status()
-    return r.json()
 
 
 def _synth_attempts(user, target, fails=5):
@@ -69,7 +65,8 @@ def main():
 
     # --- CRYPTO: hardened login resists brute-force (lockout) ---
     print("[CRYPTO] hammering the hardened /api/auth/login")
-    requests.post(f"{server}/api/auth/register", json={"username": "victim", "password": "S3cure!pw"}, timeout=10)
+    requests.post(f"{server}/api/auth/register", json={"username": "victim", "password": "S3cure!pw"},
+                  headers=headers(), timeout=10)  # 409 if this demo ran before
     codes = []
     for _ in range(6):
         rr = requests.post(f"{server}/api/auth/login", json={"username": "victim", "password": "guess"}, timeout=10)
@@ -85,7 +82,7 @@ def main():
     }])
 
     # --- Show the kill chain on the SOC ---
-    alerts = requests.get(f"{server}/api/alerts", timeout=10).json()
+    alerts = call("get", server, "/api/alerts")
     wanted = {"web-bruteforce", "bruteforce-success", "ml-ueba-anomaly"}
     print("\n[SOC] kill-chain alerts:")
     for a in alerts:

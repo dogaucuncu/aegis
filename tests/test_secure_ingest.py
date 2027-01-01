@@ -214,3 +214,16 @@ def test_secure_events_pass_the_signature_audit(client, provisioned):
     assert client.post("/api/ingest/secure", json=env).status_code == 200
     audit = client.get("/api/crypto/verify-signatures").json()
     assert (audit["total_signed"], audit["valid"]) == (2, 2)
+
+
+def test_unreadable_server_key_is_explained_in_the_log(client, provisioned, monkeypatch, caplog):
+    """In Docker on Linux the server runs as uid 1000, and the key belongs to whoever created it."""
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(keys, "load_x25519_private", refuse)
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, _EV)
+    with pytest.raises(PermissionError):
+        client.post("/api/ingest/secure", json=env)
+    assert "server_x25519.key" in caplog.text and "AEGIS_UID" in caplog.text
