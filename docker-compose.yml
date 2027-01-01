@@ -28,9 +28,21 @@ services:
       dockerfile: server/Dockerfile
     environment:
       AEGIS_DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/aegis
-      AEGIS_API_KEYS: ${AEGIS_API_KEYS:-}
-      AEGIS_REQUIRE_AUTH_READS: ${AEGIS_REQUIRE_AUTH_READS:-0}
-      AEGIS_CORS_ORIGINS: ${AEGIS_CORS_ORIGINS:-http://localhost:8080}
+      # A name without a value is passed on from .env (copy .env.example) or your shell. Left out there,
+      # the default in server/app/config.py applies. tests/test_hardening.py checks that none is missing.
+      AEGIS_AUTO_CREATE:
+      AEGIS_API_KEYS:
+      AEGIS_REQUIRE_AUTH_READS:
+      AEGIS_CORS_ORIGINS:
+      AEGIS_RATE_LIMIT_PER_MIN:
+      AEGIS_RETENTION_DAYS:
+      AEGIS_WEBHOOK_URL:
+      AEGIS_JWT_SECRET:
+      AEGIS_AUTH_MAX_FAILS:
+      AEGIS_AUTH_LOCK_SECONDS:
+      AEGIS_WAF_DETECT:
+      AEGIS_AUTO_BLOCK:
+      AEGIS_AUTO_BLOCK_RULES:
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

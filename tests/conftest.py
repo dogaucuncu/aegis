@@ -17,6 +17,7 @@ for pkg_dir in ["server", "ml", "scanner", "agent"]:
 # Run the server with an isolated temporary SQLite (BEFORE the app is imported). CI runs the suite a
 # second time on PostgreSQL: only that one enforces String(n). The database must be a throwaway,
 # every test drops its tables.
+os.environ["AEGIS_ENV_FILE"] = os.devnull  # a developer's own .env must not change the results
 _TMP_DB = Path(tempfile.gettempdir()) / "aegis_test.db"
 os.environ["AEGIS_DATABASE_URL"] = os.getenv(
     "AEGIS_TEST_DATABASE_URL", f"sqlite:///{_TMP_DB.as_posix()}"

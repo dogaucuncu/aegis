@@ -1,7 +1,9 @@
 """Aegis SOC server — FastAPI application entry point."""
+import json
 import logging
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import config
@@ -30,6 +32,22 @@ from .middleware import (
     RequestLogMiddleware,
 )
 
+
+def _set_up_logging() -> None:
+    """Print the INFO lines of our loggers: the audit trail and the request log.
+
+    uvicorn configures only its own loggers, and Python drops INFO records nobody configured.
+    """
+    aegis = logging.getLogger("aegis")
+    if aegis.level == logging.NOTSET:
+        aegis.setLevel(logging.INFO)
+    if not aegis.hasHandlers():  # unless the operator has a log set-up of their own
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        aegis.addHandler(handler)
+
+
+_set_up_logging()
 log = logging.getLogger("aegis.server")
 
 # Dev/test: auto-create tables. In production use AEGIS_AUTO_CREATE=0 + Alembic.
@@ -54,20 +72,32 @@ if not config.API_KEYS:
 
 app = FastAPI(title=config.API_TITLE, version=config.API_VERSION)
 
-# CORS: only allowed origins (default UI port).
+# Each middleware wraps the ones added before it.
+app.add_middleware(RateLimitMiddleware, limit_per_min=config.RATE_LIMIT_PER_MIN)
+# WAF-style request inspection (opt-in via AEGIS_WAF_DETECT); detection-only, never blocks.
+app.add_middleware(RequestInspectionMiddleware, enabled=config.WAF_DETECT)
+# Auto-response: reject IPs on the blocklist (empty unless something was blocked).
+app.add_middleware(BlocklistMiddleware)
+# CORS: only allowed origins. Outside the ones above, because a browser does not show the dashboard a
+# 429 or 403 without this header: it would only see a failed request.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RateLimitMiddleware, limit_per_min=config.RATE_LIMIT_PER_MIN)
-# WAF-style request inspection (opt-in via AEGIS_WAF_DETECT); detection-only, never blocks.
-app.add_middleware(RequestInspectionMiddleware, enabled=config.WAF_DETECT)
-# Auto-response: reject IPs on the blocklist (empty unless something was blocked).
-app.add_middleware(BlocklistMiddleware)
 # Added last -> outermost: logs every request (including 429/403s) with a correlation id.
 app.add_middleware(RequestLogMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exc: RequestValidationError) -> Response:
+    """FastAPI's own handler repeats the rejected input and fails on some of it (half a surrogate pair,
+    deep nesting): the sender got a 500, "try again", for an event that can never be accepted."""
+    errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+    body = json.dumps({"detail": errors}, default=str)
+    return Response(body, status_code=422, media_type="application/json")
+
 
 # Event-injecting endpoints always require an API key (when auth is enabled).
 app.include_router(ingest.router, dependencies=[Depends(require_api_key)])

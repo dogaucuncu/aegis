@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from .. import models, responder
-from ..auth import require_api_key
+from ..auth import require_api_key, who
 from ..database import get_db
 
 router = APIRouter(prefix="/api", tags=["blocklist"])
@@ -33,11 +33,16 @@ def block(ip: str, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="Not an IP address")
     created = responder.block_ip(db, address, reason="manual", rule_id=None)
     db.commit()
+    if created:
+        audit.info("manual_block ip=%s %s", address, who(request))
     return {"ip": address, "blocked": True, "newly_added": created}
 
 
 @router.delete("/blocklist/{ip}", dependencies=[Depends(require_api_key)])
-def unblock(ip: str, db: Session = Depends(get_db)):
+def unblock(ip: str, request: Request, db: Session = Depends(get_db)):
+    ip = responder.as_ip(ip) or ip  # stored in its usual spelling
     removed = responder.unblock_ip(db, ip)
     db.commit()
+    if removed:
+        audit.info("unblock ip=%s %s", ip, who(request))
     return {"ip": ip, "blocked": False, "was_blocked": removed}

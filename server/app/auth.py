@@ -8,7 +8,7 @@ import hmac
 import logging
 from typing import Optional
 
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 
 from . import config
@@ -20,22 +20,33 @@ log = logging.getLogger("aegis.auth")
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
-def _valid(key: Optional[str]) -> bool:
-    if not key:
-        return False
+def _place(key: Optional[str]) -> int:
+    """Place of the key in AEGIS_API_KEYS, counted from 1; 0 if it is not one of them."""
     # Constant-time comparison against each configured key (avoids timing side-channels).
     # Compared as bytes: compare_digest raises TypeError (-> 500) on a non-ASCII str.
-    return any(hmac.compare_digest(key.encode(), k.encode()) for k in config.API_KEYS)
+    matches = [hmac.compare_digest((key or "").encode(), k.encode()) for k in config.API_KEYS]
+    return matches.index(True) + 1 if True in matches else 0
 
 
 def require_api_key(x_api_key: Optional[str] = Security(_api_key_header)) -> None:
     if not config.API_KEYS:
         return  # auth disabled
-    if not _valid(x_api_key):
+    if not _place(x_api_key):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key (X-API-Key)",
         )
+
+
+def who(request: Request) -> str:
+    """Who did it, for a line in the audit log.
+
+    There are no user accounts yet, so a caller is named by the place of the key in AEGIS_API_KEYS.
+    Not by a hash of it: whoever reads the log could try guesses against that.
+    """
+    place = _place(request.headers.get("X-API-Key"))
+    actor = f"key#{place}" if place else "anonymous"
+    return f"actor={actor} rid={getattr(request.state, 'request_id', '-')}"
 
 
 def require_read_auth(x_api_key: Optional[str] = Security(_api_key_header)) -> None:

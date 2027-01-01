@@ -14,7 +14,8 @@ from app.config import DATABASE_URL
 from app.database import Base
 
 config = context.config
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# ConfigParser gives "%" a meaning of its own; a password in a URL may need it ("@" is written %40).
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 if config.config_file_name:
     fileConfig(config.config_file_name)
 

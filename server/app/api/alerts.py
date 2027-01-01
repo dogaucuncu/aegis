@@ -1,7 +1,5 @@
 """Alert query and status update endpoints."""
-import hashlib
 import logging
-from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -9,19 +7,11 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
-from ..auth import require_api_key
+from ..auth import require_api_key, who
 from ..database import get_db
 
 router = APIRouter(prefix="/api", tags=["alerts"])
 audit = logging.getLogger("aegis.audit")
-
-
-def _actor(request: Request) -> str:
-    """Best-effort actor id for the audit trail (no user accounts yet)."""
-    key = request.headers.get("X-API-Key")
-    if key:
-        return "key:" + hashlib.sha256(key.encode()).hexdigest()[:8]
-    return "anonymous"
 
 
 @router.get("/alerts", response_model=List[schemas.AlertOut])
@@ -29,8 +19,8 @@ def list_alerts(
     severity: Optional[str] = None,
     status: Optional[str] = None,
     q: Optional[str] = Query(None, description="case-insensitive match on title/description"),
-    since: Optional[datetime] = None,
-    until: Optional[datetime] = None,
+    since: Optional[schemas.UtcTime] = None,
+    until: Optional[schemas.UtcTime] = None,
     limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
 ):
@@ -70,9 +60,7 @@ def update_status(
     db.commit()
     db.refresh(alert)
     audit.info(
-        "alert_status_change alert_id=%s %s->%s actor=%s rid=%s",
-        alert_id, old, status.value, _actor(request),
-        getattr(request.state, "request_id", "-"),
+        "alert_status_change alert_id=%s %s->%s %s", alert_id, old, status.value, who(request)
     )
     return alert
 
@@ -97,8 +85,6 @@ def update_triage(
     db.commit()
     db.refresh(alert)
     audit.info(
-        "alert_triage alert_id=%s fields=%s actor=%s rid=%s",
-        alert_id, ",".join(fields.keys()) or "-", _actor(request),
-        getattr(request.state, "request_id", "-"),
+        "alert_triage alert_id=%s fields=%s %s", alert_id, ",".join(fields) or "-", who(request)
     )
     return alert

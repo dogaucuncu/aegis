@@ -1,5 +1,6 @@
 # Aegis tespit kuralları (Sigma-benzeri). rules.py bunları yükleyip değerlendirir.
-# op: in | contains_any | equals | len_gte ; window: zaman-pencereli eşik.
+# op: in | contains_any | equals | len_gte | gte | lt | regex_match ; window: zaman-pencereli eşik
+# (yalnız kuralın koşullarına uyan olaylar sayılır; süre, olayın kendi saatinden geriye ölçülür).
 # {data.x}/{agent_id}/{window_count} şablonları başlık/açıklamada interpolasyona uğrar.
 
 - id: suspicious-process-name
@@ -163,7 +164,9 @@
       value: true
   correlation:
     prior_event_type: auth_attempt
-    window_seconds: 300
+    # Longer than the account lock (AEGIS_AUTH_LOCK_SECONDS, 300): the guess that succeeds can only
+    # come after the lock has expired, and by then the failures would be out of a 300-second window.
+    window_seconds: 900
     threshold: 5
     group_by: data.username
     prior_conditions:

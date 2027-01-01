@@ -38,6 +38,23 @@ def test_alert_status_change_requires_key(client, monkeypatch):
     ).status_code == 200
 
 
+def test_audit_line_names_the_key_by_its_place_and_gives_nothing_of_it_away(client, monkeypatch, caplog):
+    """A hash of the key in the log would let anyone who reads the log try guesses against it."""
+    import hashlib
+
+    from app import config
+
+    monkeypatch.setattr(config, "API_KEYS", ["first", "second"])
+    with caplog.at_level("INFO", logger="aegis.audit"):
+        for key, ip in (("second", "9.9.9.1"), ("first", "9.9.9.2")):
+            assert client.post(f"/api/blocklist/{ip}", headers={"X-API-Key": key}).status_code == 200
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "aegis.audit"]
+    assert [line.split("actor=")[1].split()[0] for line in lines] == ["key#2", "key#1"]
+    for key in ("first", "second"):
+        assert hashlib.sha256(key.encode()).hexdigest()[:8] not in caplog.text
+        assert key not in caplog.text
+
+
 def test_non_ascii_key_is_401_not_500(client, monkeypatch):
     from app import config
 

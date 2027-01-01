@@ -107,14 +107,15 @@ def verify_quote(
     try:
         pcrs = normalize_pcrs(quote["pcrs"])
         selection = [int(i) for i in quote.get("selection", list(pcrs))]
+        actual_digest = pcr_digest(pcrs)
         digest = str(quote["pcr_digest"])
         nonce = str(quote["nonce"])
         sig = str(quote["sig"])
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):  # anyone can send one
         return False, "malformed_quote"
     if nonce != expected_nonce:
         return False, "nonce_mismatch"  # stale / replayed quote
-    if pcr_digest(pcrs) != digest:
+    if actual_digest != digest:
         return False, "pcr_digest_mismatch"  # PCRs don't match the signed digest
     if not verify(ak_pub, _quote_message(nonce, digest, selection), sig):
         return False, "bad_signature"  # not signed by the enrolled AK

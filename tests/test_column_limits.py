@@ -5,6 +5,7 @@ command line used to end in HTTP 500, and every other event in the same batch wa
 On SQLite the length assertions below stand in for the database; CI also runs on PostgreSQL.
 """
 import json
+import math
 
 import pytest
 from app import models
@@ -88,8 +89,9 @@ def test_long_canary_token_is_recorded(client):
 
 @pytest.mark.parametrize(
     "event",
-    [_event("process", agent_id="a" * 129), _event("e" * 65), _event("process", agent_id="a\x00b")],
-    ids=["agent_id", "event_type", "nul"],
+    [_event("process", agent_id="a" * 129), _event("e" * 65), _event("process", agent_id="a\x00b"),
+     _event("process", agent_id="a\ud800"), _event("e\ud800")],
+    ids=["agent_id", "event_type", "nul", "surrogate", "surrogate-type"],
 )
 def test_unstorable_identity_is_a_clear_client_error(client, event):
     r = _post(client, event)
@@ -120,3 +122,42 @@ def test_auto_block_ignores_a_source_that_is_not_an_ip(client, monkeypatch):
         assert responder.list_blocked() == ["9.9.9.9"]
     finally:
         responder._blocked.clear()
+
+
+@pytest.mark.parametrize(
+    "value,text", [(math.nan, "NaN"), (math.inf, "Infinity"), (-math.inf, "-Infinity")]
+)
+def test_a_number_json_does_not_know_does_not_lose_the_batch(client, value, text):
+    """Python reads and writes NaN and Infinity (1e999 is enough); PostgreSQL refuses the row."""
+    r = _post(client, _event("ueba_anomaly", username="x", score=value, more=[{"deep": value}]),
+              _event("process", name="mimikatz.exe"))
+    assert r.status_code == 200, r.text
+    assert r.json()["ingested"] == 2
+    stored = client.get("/api/events").json()[1]["data"]
+    assert stored["score"] == stored["more"][0]["deep"] == text
+    assert client.get("/api/integrity/verify").json()["valid"] is True
+
+
+def test_a_name_that_is_not_text_does_not_empty_the_event_list(client):
+    """Linux accepts a file called b"\\xff" and Windows one with half a character; Python sends both as
+    half a surrogate pair. One such file, which anyone can create, made GET /api/events fail."""
+    data = {"path": "/srv/\udcff.txt", "action": "created", "more": [{"\ud800": "\U0001f600"}]}
+    assert _post(client, _event("file_change", **data)).status_code == 200
+    r = client.get("/api/events")
+    assert r.status_code == 200
+    shown = r.json()[0]["data"]
+    assert shown == {"path": r"/srv/\udcff.txt", "action": "created", "more": [{r"\ud800": "\U0001f600"}]}
+    assert client.get("/api/integrity/verify").json()["valid"] is True  # stored exactly as it was sent
+
+
+@pytest.mark.parametrize("levels,status", [(99, 200), (300, 422), (5000, 422)])
+def test_data_nested_too_deeply_to_be_shown_is_refused(client, levels, status):
+    """The same with 300 brackets: accepted, and no answer could contain it."""
+    nested = "[" * levels + "]" * levels
+    r = client.post(
+        "/api/ingest", headers={"Content-Type": "application/json"},
+        content='{"events": [{"agent_id": "a", "event_type": "b", "data": {"x": %s}}]}' % nested,
+    )
+    assert r.status_code == status, r.text[:200]
+    r = client.get("/api/events")
+    assert (r.status_code, len(r.json())) == (200, 1 if status == 200 else 0)

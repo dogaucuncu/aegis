@@ -1,4 +1,5 @@
 """Rule engine tests — end-to-end via the API (ingest -> alert)."""
+import datetime as dt
 
 
 def _rule_ids(client):
@@ -149,3 +150,71 @@ def test_waf_inspection_middleware_raises_alert(client):
     assert TestClient(waf_app).get("/x", params={"id": "1' OR '1'='1"}).status_code == 200
     # The alert is written to the shared DB the main app reads from.
     assert "waf-signature" in _rule_ids(client)
+
+
+def _attempts(client, *outcomes, seconds_apart=1, start="2026-01-01T12:00:00", **data):
+    """Login attempts, True = successful, reported with their own timestamps."""
+    first = dt.datetime.fromisoformat(start)
+    events = [
+        {"agent_id": "auth-server", "event_type": "auth_attempt",
+         "timestamp": (first + dt.timedelta(seconds=i * seconds_apart)).isoformat(),
+         "data": {"target": "/login", "username": "admin", "success": ok, **data}}
+        for i, ok in enumerate(outcomes)
+    ]
+    assert client.post("/api/ingest", json={"events": events}).status_code == 200
+    return {a["rule_id"]: a["title"] for a in client.get("/api/alerts").json()}
+
+
+def test_successful_logins_do_not_count_as_brute_force(client):
+    assert _attempts(client, True, True, True, True, False) == {}
+
+
+def test_brute_force_counts_only_failures(client):
+    alerts = _attempts(client, False, True, False, False, True, False, False)
+    assert alerts["web-bruteforce"] == "Login brute-force: 5 başarısız deneme / 120s"
+
+
+def test_events_that_arrive_late_are_judged_by_their_own_time(client):
+    """The agent delivers what it could not send earlier; its clock may also be wrong."""
+    assert "web-bruteforce" in _attempts(client, *[False] * 5, start="2026-01-01T03:00:00")
+
+
+def test_failures_spread_over_hours_are_not_a_brute_force(client):
+    assert _attempts(client, *[False] * 6, seconds_apart=3600) == {}
+
+
+def test_the_oldest_possible_timestamp_is_accepted(client):
+    # The zero time of some languages; there is nothing 120 seconds before it.
+    assert "web-bruteforce" in _attempts(client, *[False] * 5, start="0001-01-01T00:00:00")
+
+
+def test_a_login_flood_is_counted_up_to_a_limit(client):
+    """Every further event re-reads the window, so it may not read an unlimited number of rows."""
+    _attempts(client, *[False] * 600, seconds_apart=0.1)
+    alert = next(a for a in client.get("/api/alerts").json() if a["rule_id"] == "web-bruteforce")
+    client.post(f"/api/alerts/{alert['id']}/status?status=closed")
+    _attempts(client, False, start="2026-01-01T12:01:01")
+    alert, = client.get("/api/alerts?status=open").json()
+    assert alert["title"] == "Login brute-force: 500+ başarısız deneme / 120s"
+
+
+def test_login_after_the_lockout_is_reported_as_a_compromise(client, monkeypatch):
+    """Five failures lock the account; the guess that succeeds comes after the lock has expired."""
+    from app import config
+    from app.api import auth_login
+
+    start = dt.datetime(2026, 1, 1, 12)
+    clock = {"now": start}
+    for module in ("app.api.auth_login", "app.ingest_service"):
+        monkeypatch.setattr(f"{module}.now_utc", lambda: clock["now"])
+    assert auth_login.now_utc() == start
+
+    client.post("/api/auth/register", json={"username": "neo", "password": "right"})
+    login = lambda pw: client.post("/api/auth/login", json={"username": "neo", "password": pw})  # noqa: E731
+    for _ in range(config.AUTH_MAX_FAILS):
+        login("guess")
+        clock["now"] += dt.timedelta(seconds=1)
+    assert login("right").status_code == 423
+    clock["now"] += dt.timedelta(seconds=config.AUTH_LOCK_SECONDS)
+    assert login("right").status_code == 200
+    assert "bruteforce-success" in _rule_ids(client)

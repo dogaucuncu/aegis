@@ -67,7 +67,7 @@ aegis/
   crypto/   aegis_crypto: Ed25519/AES-GCM/X25519 + Argon2/JWT/TOTP/PFS/cert-pin/TPM-attest/weak-crypto
   ui/       React + TS + Tailwind SOC dashboard (threat overview, blocklist, live SSE)
   lab/      intentionally vulnerable target (no Docker required)
-  tests/    pytest suite — 128 tests across all domains
+  tests/    pytest suite across all domains
   scripts/  demo + provision + seed + killchain + arp_spoof + honeypot + adversarial + rotate + tpm_replay
   docs/     architecture + sequence diagram + threat model
 ```
@@ -76,7 +76,7 @@ aegis/
 
 Seven milestones extend the four domains. Every red capability is paired with a blue detection
 (the `event → YAML rule → alert` contract), and the risky items (DDoS, MITM) are **detection-first**,
-hard-bound to `127.0.0.1` / the lab. Full pytest + ruff green (**128 tests**).
+hard-bound to `127.0.0.1` / the lab.
 
 | Milestone | Theme | Highlights |
 |-----------|-------|-----------|
@@ -187,7 +187,18 @@ Alerts: **`tpm-pcr-drift`** (T1542.003 Pre-OS Boot / Bootkit) and **`tpm-attesta
 (T1553 Subvert Trust Controls). A **soft-TPM** models the PCR bank so this runs with no hardware;
 where `tpm2-tools` are present the real SHA-256 PCR bank is read opportunistically
 (`aegis_crypto.tpm.real_pcr_read`). The agent can attest on a timer via
-`tpm_attest: true` in `config.yaml` (enroll-once + periodic Quote). API: `/api/attest/enroll`
+`tpm_attest: true` in `config.yaml` (enroll-once + periodic Quote).
+
+The server accepts an endpoint's baseline **once**. If a later enrollment could replace it, a bootkit
+would only have to restart the agent to become the new "good" state, so a different key or PCR set gets
+`409`. After a planned firmware or OS update, remove the old baseline on the server itself (deliberately
+not possible through the API, whose key is stored on every endpoint); the agent then enrolls again:
+```powershell
+cd F:\aegis\server; python -m app.maintenance forget-baseline <agent_id>
+# Docker: docker compose exec soc python -m app.maintenance forget-baseline <agent_id>
+```
+
+API: `/api/attest/enroll`
 (API-key), `/api/attest/challenge`, `/api/attest/quote`, `/api/attest/status`. The dashboard's
 **Endpoint Integrity** panel reads `/api/attest/status` — the latest verdict per enrolled endpoint
 (verified / PCR-drift with the changed PCRs / forged-or-replayed), worst-first.
@@ -234,7 +245,7 @@ Models live in `ml/models/*.joblib`, metrics in `ml/models/*_metrics.json`.
 Fills the dashboard with all four domains without running the services one by one
 (with the SOC running):
 ```powershell
-python scripts\seed_demo.py            # 16 events, 9 alerts (blue+red+ML)
+python scripts\seed_demo.py            # 16 events, 8 alerts (blue+red+ML)
 ```
 
 ### Start all services with one command (local)
@@ -271,9 +282,12 @@ The compose stack uses a persistent `pgdata` volume, `pg_isready`/`/health` heal
 `depends_on: service_healthy`, and restart policies; the UI is built and served by nginx on
 **:8080**. CI builds and starts the whole stack on every push.
 
+Settings come from a `.env` file next to `docker-compose.yml` (copy [.env.example](.env.example)). The
+server reads the same file when it runs without Docker.
+
 Ports are published on **127.0.0.1 only**, because the API has no authentication while
 `AEGIS_API_KEYS` is empty. To reach it from another machine, set `AEGIS_API_KEYS` (and
-`AEGIS_REQUIRE_AUTH_READS=1`) and put a TLS reverse proxy in front.
+`AEGIS_REQUIRE_AUTH_READS=1`) in `.env` and put a TLS reverse proxy in front.
 
 ## Development, Testing & Security Hardening
 A single "dev" venv installs all packages + test tools:
@@ -281,7 +295,7 @@ A single "dev" venv installs all packages + test tools:
 cd F:\aegis
 py -3.13 -m venv .venv-dev
 .\.venv-dev\Scripts\python.exe -m pip install -r requirements-dev.txt -e crypto
-.\.venv-dev\Scripts\python.exe -m pytest -q        # 128 tests
+.\.venv-dev\Scripts\python.exe -m pytest -q        # tests
 .\.venv-dev\Scripts\python.exe -m ruff check .     # lint
 ```
 - **Tests:** `tests/` — rule engine, crypto round-trip/forged-signature/**PFS**/**padding-oracle**,
@@ -294,11 +308,15 @@ py -3.13 -m venv .venv-dev
 - **Migrations:** `cd server; alembic upgrade head` (use `AEGIS_AUTO_CREATE=0` in production).
 - **API security:** `AEGIS_API_KEYS` (X-API-Key, constant-time compare, shown in `/docs`),
   `AEGIS_REQUIRE_AUTH_READS` (also gate read endpoints), `AEGIS_CORS_ORIGINS`,
-  `AEGIS_RATE_LIMIT_PER_MIN` — see [.env.example](.env.example).
+  `AEGIS_RATE_LIMIT_PER_MIN` — copy [.env.example](.env.example) to `.env` and edit it there.
 - **Operations:** `GET /health` (DB ping, for liveness probes); `X-Request-ID` correlation id on
-  every response; alert status changes are written to an audit log.
-- **Retention:** `AEGIS_RETENTION_DAYS` + `python scripts/prune.py --days N` (optionally
-  `--include-events`; integrity verification re-anchors on the earliest retained event).
+  every response. Alert changes, blocks (by hand and automatic), unblocks and TPM enrollments are
+  written to an audit log, with the place of the API key that was used (`key#1` is the first one in
+  `AEGIS_API_KEYS`): the `aegis.audit` lines of the server's output (`docker compose logs soc`).
+- **Retention:** `AEGIS_RETENTION_DAYS` + `python scripts/prune.py --days N`, in Docker
+  `docker compose exec soc python -m app.maintenance prune --days N` (optionally
+  `--include-events`; only the start of the chain is removed, and integrity verification re-anchors
+  on the earliest retained event).
 
 ### SOC features
 - **Agent inventory:** every ingest updates an agent heartbeat; `GET /api/agents` + a dashboard
@@ -306,7 +324,7 @@ py -3.13 -m venv .venv-dev
 - **Triage:** assignee / note / tags via `POST /api/alerts/{id}/triage`; alert status uses the
   `open / acknowledged / resolved / closed` workflow.
 - **Notifications:** set `AEGIS_WEBHOOK_URL` to receive a Slack-compatible webhook on each new
-  high-severity alert.
+  high- or critical-severity alert.
 - **MITRE ATT&CK:** detection rules carry `tactic`/`technique`, surfaced on alerts and as a UI badge.
 - **Filtering:** `/api/alerts` & `/api/events` accept `q` (text), `since`, `until`; the alerts
   table has a severity/status/search filter bar.

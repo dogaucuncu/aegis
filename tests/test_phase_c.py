@@ -1,4 +1,5 @@
 """Phase C tests: agent inventory, triage, MITRE mapping, filters, webhook."""
+import pytest
 
 
 def _ingest(client, agent_id, name):
@@ -85,3 +86,19 @@ def test_webhook_disabled_by_default(client, monkeypatch):
     # WEBHOOK_URL empty by default -> no delivery
     _ingest(client, "ws-02", "mimikatz.exe")
     assert captured == []
+
+
+@pytest.mark.parametrize("severity,sent", [("critical", 1), ("CRITICAL", 1), ("high", 1), ("medium", 0)])
+def test_webhook_fires_for_the_most_severe_alerts(client, monkeypatch, severity, sent):
+    from app import config, notifications
+
+    captured = []
+    monkeypatch.setattr(notifications, "_deliver", lambda url, payload: captured.append(payload))
+    monkeypatch.setattr(config, "WEBHOOK_URL", "http://hook.local/test")
+    client.post("/api/ingest", json={"events": [
+        {"agent_id": "s", "event_type": "vuln_finding",
+         "data": {"type": "command_injection", "url": "http://x", "param": "cmd", "severity": severity}}
+    ]})
+    assert len(captured) == sent
+    # The dashboard filters and colours by the lower-case name.
+    assert client.get("/api/alerts").json()[0]["severity"] == severity.lower()
