@@ -10,6 +10,17 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      db:
+        # Same major version as docker-compose.yml.
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aegis_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d aegis_test"
+          --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v7
 
@@ -43,6 +54,13 @@ jobs:
             -r ml/requirements.txt
 
       - name: Tests (pytest)
+        run: pytest -q
+
+      - name: Tests on PostgreSQL
+        # The compose stack runs on PostgreSQL. It refuses what SQLite accepts (too long text,
+        # NUL), so the suite being green on SQLite alone hid a bug that lost whole batches.
+        env:
+          AEGIS_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/aegis_test
         run: pytest -q
 
       - name: ML train smoke

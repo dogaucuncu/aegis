@@ -289,7 +289,7 @@ py -3.13 -m venv .venv-dev
   scanner (SQLi/XSS/**cmdi/SSTI/SSRF/IDOR/CSRF/web-LLM/JWT**), **network detection** (ARP/flood),
   ML (phishing/UEBA/**DGA**/adversarial), **M6** (canary/blocklist/stats/reload), and
   **M7 TPM attestation** (Quote verify / PCR-drift / replay / forgery).
-- **CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml) — ruff + pytest + ml-train smoke +
+- **CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml) — ruff + pytest (on SQLite and on PostgreSQL) + ml-train smoke +
   `pip-audit`; plus [CodeQL](.github/workflows/codeql.yml) (SAST) and [Dependabot](.github/dependabot.yml).
 - **Migrations:** `cd server; alembic upgrade head` (use `AEGIS_AUTO_CREATE=0` in production).
 - **API security:** `AEGIS_API_KEYS` (X-API-Key, constant-time compare, shown in `/docs`),

@@ -6,7 +6,7 @@ DELETE /api/blocklist/{ip}    — unblock an IP (state-changing, needs an API ke
 """
 import logging
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from .. import models, responder
@@ -28,9 +28,12 @@ def list_blocklist(db: Session = Depends(get_db)):
 
 @router.post("/blocklist/{ip}", dependencies=[Depends(require_api_key)])
 def block(ip: str, request: Request, db: Session = Depends(get_db)):
-    created = responder.block_ip(db, ip, reason="manual", rule_id=None)
+    address = responder.as_ip(ip)
+    if address is None:
+        raise HTTPException(status_code=422, detail="Not an IP address")
+    created = responder.block_ip(db, address, reason="manual", rule_id=None)
     db.commit()
-    return {"ip": ip, "blocked": True, "newly_added": created}
+    return {"ip": address, "blocked": True, "newly_added": created}
 
 
 @router.delete("/blocklist/{ip}", dependencies=[Depends(require_api_key)])

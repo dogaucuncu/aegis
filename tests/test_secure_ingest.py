@@ -78,6 +78,16 @@ def test_secure_wrong_key(client, provisioned):
     assert client.post("/api/ingest/secure", json=env).status_code == 400
 
 
+@pytest.mark.parametrize("field,value", [("event_type", "e" * 65), ("timestamp", "yesterday")])
+def test_secure_unstorable_event_is_422(client, provisioned, field, value):
+    """A correctly signed event can still hold what the database cannot store."""
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, [{**_EV[0], field: value}])
+    r = client.post("/api/ingest/secure", json=env)
+    assert (r.status_code, r.json()["detail"]) == (422, f"Invalid event field: {field}")
+    assert client.get("/api/events").json() == []
+
+
 def test_secure_unknown_agent(client, provisioned):
     _, priv, aes = provisioned
     env, _ = _envelope("ag", priv, aes, _EV)
