@@ -56,6 +56,29 @@ def test_alert_filters(client):
     assert evs and all(e["agent_id"] == "ws-03" for e in evs)
 
 
+def test_alert_filters_find_what_newer_alerts_have_covered(client):
+    """The dashboard shows the newest 200 alerts, and apart from them the findings of a scan, for example."""
+    from app import models
+    from app.database import SessionLocal
+
+    client.post("/api/ingest", json={"events": [
+        {"agent_id": "scanner-01", "event_type": "vuln_finding",
+         "data": {"type": "sqli", "severity": "critical", "url": "http://lab/", "param": "id"}},
+        *({"agent_id": f"pc-{i}", "event_type": "process", "data": {"name": "mimikatz.exe"}} for i in range(3)),
+    ]})
+    with SessionLocal() as db:  # stored like this by an older version
+        db.query(models.Alert).filter(models.Alert.agent_id == "pc-0").update({"severity": "HIGH"})
+        db.commit()
+
+    def rules(query):
+        return {a["rule_id"] for a in client.get(f"/api/alerts?limit=3&{query}").json()}
+
+    assert rules("") == {"suspicious-process-name"}
+    assert rules("rule=vuln-") == rules("rule=vuln-sqli") == rules("severity=critical") == {"vuln-sqli"}
+    assert rules("rule=suspicious_process") == rules("rule=process") == set()  # the start, taken literally
+    assert len(client.get("/api/alerts?severity=high").json()) == 3
+
+
 def test_webhook_fires_for_high_severity(client, monkeypatch):
     from app import config, notifications
 

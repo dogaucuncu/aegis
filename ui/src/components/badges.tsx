@@ -2,18 +2,22 @@
 // only the visible label is Turkish, kept in one place so it reads consistently.
 
 const SEVERITY_STYLES: Record<string, string> = {
+  critical: "bg-fuchsia-600 text-white border-fuchsia-400/60",
   high: "bg-red-500/15 text-red-300 border-red-500/30",
   medium: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   low: "bg-slate-500/15 text-slate-300 border-slate-500/30",
 };
 
 export const SEVERITY_LABEL: Record<string, string> = {
+  critical: "Kritik",
   high: "Yüksek",
   medium: "Orta",
   low: "Düşük",
+  other: "Diğer",
 };
 
-export function SeverityBadge({ severity }: { severity: string }) {
+export function SeverityBadge({ severity: stored }: { severity: string }) {
+  const severity = stored.toLowerCase(); // older alerts can have it in capitals
   const cls = SEVERITY_STYLES[severity] ?? SEVERITY_STYLES.low;
   return (
     <span

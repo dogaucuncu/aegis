@@ -1,24 +1,19 @@
-import type { Alert } from "../api";
+import { SEVERITIES } from "../summary";
+import { SEVERITY_LABEL } from "./badges";
 import { BarsIcon } from "./icons";
 
 const COLORS: Record<string, string> = {
+  critical: "bg-fuchsia-600",
   high: "bg-red-500",
   medium: "bg-amber-500",
   low: "bg-slate-500",
+  other: "bg-slate-300",
 };
-const DOT: Record<string, string> = {
-  high: "bg-red-500",
-  medium: "bg-amber-500",
-  low: "bg-slate-500",
-};
-const ORDER = ["high", "medium", "low"];
-const LABEL: Record<string, string> = { high: "Yüksek", medium: "Orta", low: "Düşük" };
 
-// Shows the severity distribution of alerts as a horizontal stacked bar.
-export function SeverityChart({ alerts }: { alerts: Alert[] }) {
-  const counts: Record<string, number> = { high: 0, medium: 0, low: 0 };
-  for (const a of alerts) counts[a.severity] = (counts[a.severity] ?? 0) + 1;
-  const total = alerts.length || 1;
+// Shows the severity distribution of all alerts as a horizontal stacked bar.
+export function SeverityChart({ counts }: { counts: Record<string, number> }) {
+  const shown = counts.other > 0 ? [...SEVERITIES, "other"] : SEVERITIES;
+  const total = shown.reduce((sum, s) => sum + counts[s], 0);
 
   return (
     <div className="panel p-5">
@@ -29,25 +24,25 @@ export function SeverityChart({ alerts }: { alerts: Alert[] }) {
           </span>
           Önem Dağılımı
         </span>
-        <span className="font-mono text-xs text-slate-500">{alerts.length} uyarı</span>
+        <span className="font-mono text-xs text-slate-500">{total} uyarı</span>
       </div>
       <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-white/[0.04]">
-        {ORDER.map((s) =>
+        {shown.map((s) =>
           counts[s] > 0 ? (
             <div
               key={s}
-              className={`${COLORS[s]} transition-all duration-500`}
+              className={`${COLORS[s]} min-w-1 transition-all duration-500`}
               style={{ width: `${(counts[s] / total) * 100}%` }}
             />
           ) : null,
         )}
       </div>
       <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
-        {ORDER.map((s) => (
+        {shown.map((s) => (
           <span key={s} className="flex items-center gap-1.5 text-slate-400">
-            <span className={`h-2 w-2 rounded-full ${DOT[s]}`} />
-            <span>{LABEL[s] ?? s}</span>
-            <span className="font-mono font-semibold text-slate-200">{counts[s] ?? 0}</span>
+            <span className={`h-2 w-2 rounded-full ${COLORS[s]}`} />
+            <span>{SEVERITY_LABEL[s]}</span>
+            <span className="font-mono font-semibold text-slate-200">{counts[s]}</span>
           </span>
         ))}
       </div>

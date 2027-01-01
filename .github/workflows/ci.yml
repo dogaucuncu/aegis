@@ -91,6 +91,10 @@ jobs:
         working-directory: ui
         run: npm run build
 
+      - name: Unit tests
+        working-directory: ui
+        run: npm test
+
   docker:
     # The compose file used to be checked for syntax only, and the database
     # container could never start (PostgreSQL 18 volume path).

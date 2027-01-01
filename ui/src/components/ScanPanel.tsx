@@ -1,12 +1,18 @@
+import { LIST_LIMIT, PORT_REPORT_LIMIT } from "../api";
 import type { AegisEvent, Alert } from "../api";
+import { countUpTo, openPorts } from "../summary";
+import { ago } from "../time";
 import { SeverityBadge } from "./badges";
 import { CrosshairIcon } from "./icons";
 
-// Red Team view: open ports from the scanner (telemetry) + web vulnerabilities (alerts).
-export function ScanPanel({ alerts, events }: { alerts: Alert[]; events: AegisEvent[] }) {
-  const openPorts = events.filter((e) => e.event_type === "open_port");
-  const vulns = alerts.filter((a) => a.rule_id.startsWith("vuln-"));
+interface Props {
+  vulns: Alert[];
+  portReports: AegisEvent[];
+}
 
+// Red Team view: open ports from the scanner (telemetry) + web vulnerabilities (alerts).
+export function ScanPanel({ vulns, portReports }: Props) {
+  const ports = openPorts(portReports);
   return (
     <div className="panel">
       <div className="panel-header">
@@ -20,25 +26,25 @@ export function ScanPanel({ alerts, events }: { alerts: Alert[]; events: AegisEv
       <div className="grid grid-cols-1 gap-5 p-5 sm:grid-cols-2">
         <div>
           <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
-            Açık Portlar ({openPorts.length})
+            Açık Portlar ({countUpTo(PORT_REPORT_LIMIT, portReports.length, ports.length)})
           </div>
-          <ul className="space-y-1.5 text-sm">
-            {openPorts.length === 0 && <li className="text-slate-600">—</li>}
-            {openPorts.slice(0, 8).map((e) => (
-              <li key={e.id} className="font-mono text-emerald-300">
-                {String(e.data.host ?? "")}:{String(e.data.port ?? "")}{" "}
-                <span className="text-slate-500">{String(e.data.service ?? "")}</span>
+          <ul className="max-h-56 space-y-1.5 overflow-auto text-sm">
+            {ports.length === 0 && <li className="text-slate-600">—</li>}
+            {ports.map((p) => (
+              <li key={p.address} className="font-mono text-emerald-300">
+                {p.address} <span className="text-slate-500">{p.service}</span>{" "}
+                <span className="text-xs text-slate-600">{ago(p.seen)}</span>
               </li>
             ))}
           </ul>
         </div>
         <div>
           <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
-            Web Zafiyetleri ({vulns.length})
+            Web Zafiyetleri ({countUpTo(LIST_LIMIT, vulns.length)})
           </div>
-          <ul className="space-y-2 text-sm">
+          <ul className="max-h-56 space-y-2 overflow-auto text-sm">
             {vulns.length === 0 && <li className="text-slate-600">—</li>}
-            {vulns.slice(0, 8).map((a) => (
+            {vulns.map((a) => (
               <li key={a.id} className="flex items-center gap-2">
                 <SeverityBadge severity={a.severity} />
                 <span className="text-slate-200">{a.title}</span>

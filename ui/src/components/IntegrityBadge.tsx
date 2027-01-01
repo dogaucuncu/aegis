@@ -1,15 +1,18 @@
 import type { Integrity } from "../api";
+import type { PollingState } from "../hooks/usePolling";
+import { clock } from "../time";
 import { LockIcon, AlertTriangleIcon } from "./icons";
 
 // Log chain integrity indicator (tamper-evident log status).
-export function IntegrityBadge({ integrity }: { integrity: Integrity | null }) {
+export function IntegrityBadge({ check }: { check: PollingState<Integrity> }) {
+  const { data: integrity, updated, busy, refresh } = check;
   if (!integrity) {
     return (
       <div className="panel p-5">
         <span className="text-xs font-medium uppercase tracking-[0.08em] text-slate-400">
           Günlük Bütünlüğü
         </span>
-        <div className="mt-3 font-mono text-sm text-slate-500">yükleniyor…</div>
+        <div className="mt-3 font-mono text-sm text-slate-500">{busy ? "denetleniyor…" : "denetlenemedi"}</div>
       </div>
     );
   }
@@ -42,9 +45,20 @@ export function IntegrityBadge({ integrity }: { integrity: Integrity | null }) {
       </div>
       <div className="mt-2 font-mono text-[11px] text-slate-500">
         zincirde {integrity.total_events} olay
-        {!ok && integrity.broken_at_event_id != null && (
-          <span className="text-red-400"> · kırılma: #{integrity.broken_at_event_id}</span>
+        {!ok && (
+          <span className="text-red-400" title={integrity.message}>
+            {" · "}
+            {integrity.broken_at_event_id != null ? `kırılma: #${integrity.broken_at_event_id}` : "eksik kayıt var"}
+          </span>
         )}
+        {updated && ` · ${clock(updated)}`}{" "}
+        <button
+          onClick={refresh}
+          disabled={busy}
+          className="cursor-pointer text-sky-400 underline-offset-2 hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
+        >
+          {busy ? "denetleniyor…" : "yeniden denetle"}
+        </button>
       </div>
     </div>
   );

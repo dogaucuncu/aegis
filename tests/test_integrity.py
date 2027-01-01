@@ -119,3 +119,60 @@ def test_filters_understand_time_zones(client):
     assert hits(since="2026-01-01T14:30:00+03:00") == 1  # 11:30 UTC
     assert hits(since="2026-01-01T15:30:00+03:00") == 0
     assert hits(until="2026-01-01T14:30:00+03:00") == 0
+
+
+# ---------- a log that is read in several parts ----------
+@pytest.fixture()
+def short_pages(monkeypatch):
+    from app.api import events
+
+    monkeypatch.setattr(events, "PAGE", 2)
+
+
+@pytest.mark.parametrize("place", range(5))
+def test_a_change_is_found_in_every_part_of_a_long_log(client, short_pages, place):
+    from app import models
+    from app.database import SessionLocal
+
+    _ingest(client, *[None] * 5)
+    assert (_verify(client)["valid"], _verify(client)["total_events"]) == (True, 5)
+    with SessionLocal() as db:
+        changed = db.query(models.Event).order_by(models.Event.id).offset(place).first()
+        changed.data = {"n": "changed"}
+        db.commit()
+        changed = changed.id
+    res = _verify(client)
+    assert (res["valid"], res["broken_at_event_id"], res["total_events"]) == (False, changed, 5)
+
+
+@pytest.mark.parametrize("gone", [2, 3], ids=["end-of-a-part", "start-of-a-part"])
+def test_a_deleted_event_is_found_between_two_parts(client, short_pages, gone):
+    from app import models
+    from app.database import SessionLocal
+
+    _ingest(client, *[None] * 5)
+    with SessionLocal() as db:
+        ids = [i for (i,) in db.query(models.Event.id).order_by(models.Event.id)]
+        db.query(models.Event).filter(models.Event.id == ids[gone - 1]).delete()
+        db.commit()
+    assert _verify(client)["broken_at_event_id"] == ids[gone]
+
+
+def test_pruning_while_the_log_is_read_is_not_tampering(client, short_pages, monkeypatch):
+    from app import integrity, models
+    from app.database import SessionLocal
+
+    _ingest(client, *[None] * 7)
+    check, checked = integrity.hash_fits, []
+
+    def prune_after_the_first_part(event, prev_hash):
+        checked.append(event.id)
+        if len(checked) == 2:
+            with SessionLocal() as db:
+                db.query(models.Event).filter(models.Event.id < checked[0] + 5).delete()
+                db.commit()
+        return check(event, prev_hash)
+
+    monkeypatch.setattr(integrity, "hash_fits", prune_after_the_first_part)
+    res = _verify(client)
+    assert (res["valid"], res["total_events"]) == (True, 2)

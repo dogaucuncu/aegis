@@ -1,15 +1,6 @@
 import type { BlockedIP } from "../api";
-import { parseServerDate } from "../api";
+import { ago } from "../time";
 import { BanIcon } from "./icons";
-
-function ago(ts?: string): string {
-  if (!ts) return "";
-  const secs = Math.max(0, (Date.now() - parseServerDate(ts).getTime()) / 1000);
-  if (secs < 60) return "az önce";
-  if (secs < 3600) return `${Math.floor(secs / 60)} dk önce`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)} sa önce`;
-  return `${Math.floor(secs / 86400)} gün önce`;
-}
 
 // The auto-response surface: IPs blocked by the responder (or manually), with an unblock action.
 export function BlocklistPanel({
