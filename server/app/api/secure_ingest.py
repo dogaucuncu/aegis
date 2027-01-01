@@ -15,6 +15,7 @@ import json
 from aegis_crypto import aesgcm, canonical, pfs, signing
 from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -106,7 +107,14 @@ def ingest_secure(env: schemas.SecureEnvelope, db: Session = Depends(get_db)):
                 status_code=401,
                 detail=f"Signature could not be verified (event_type={ev.get('event_type')})",
             )
-        clean_events.append({k: ev.get(k) for k in _FIELDS})
+        # Same rules as the plain path: a signed event can still carry text the database refuses.
+        fields = {k: ev.get(k) for k in _FIELDS}
+        try:
+            event = schemas.EventIn.model_validate({**fields, "data": fields["data"] or {}})
+        except ValidationError as exc:
+            where = ".".join(str(p) for p in exc.errors()[0]["loc"])
+            raise HTTPException(status_code=422, detail=f"Invalid event field: {where}")
+        clean_events.append(event.model_dump())
         signatures.append(sig)
 
     ingested, alerts = ingest_service.persist_events(db, clean_events, signatures)

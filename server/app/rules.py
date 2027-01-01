@@ -4,6 +4,7 @@ The rules live in `detection_rules/*.yml`. Each rule takes an Event and returns 
 Supported ops: in, contains_any, equals, len_gte ; optional window (window-threshold).
 """
 import datetime as dt
+import hashlib
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -82,10 +83,37 @@ def _check(cond: dict, event: models.Event) -> bool:
     return False
 
 
+def _text(value: Any) -> str:
+    """Event data as text every database can store (PostgreSQL has no NUL, UTF-8 no surrogates)."""
+    return str(value).replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _fit(value: Any, column: str) -> Optional[str]:
+    """Shorten text taken from an event to the length of its Alert column.
+
+    PostgreSQL rejects a longer value (SQLite does not) and the whole batch went with it: one long
+    encoded command line was enough to hide everything reported along with it.
+    """
+    if value is None:
+        return None
+    limit = models.Alert.__table__.c[column].type.length
+    text = _text(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fit_dedup_key(key: str) -> str:
+    """Like `_fit`, but two long keys that differ only near the end must stay different."""
+    limit = models.Alert.__table__.c.dedup_key.type.length
+    if len(key) <= limit:
+        return key
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return f"{key[: limit - len(digest) - 1]}#{digest}"
+
+
 def _interpolate(template: str, event: models.Event, extra: Dict) -> str:
     def repl(match: "re.Match") -> str:
         val = _get(event, match.group(1), extra)
-        return str(val) if val is not None else ""
+        return _text(val) if val is not None else ""
 
     return _PLACEHOLDER.sub(repl, template)
 
@@ -168,7 +196,7 @@ def evaluate(event: models.Event, db: Session) -> List[models.Alert]:
         if "dedup" in rule:
             dedup_key = _interpolate(rule["dedup"], event, extra)
         else:
-            dedup_key = f"{rule_id}|{event.agent_id}|{title}"
+            dedup_key = _text(f"{rule_id}|{event.agent_id}|{title}")
 
         # MITRE tags may be static on the rule, or pulled per-event (e.g. the generic vuln rule
         # reads the tactic/technique the scanner attached to each finding).
@@ -177,13 +205,13 @@ def evaluate(event: models.Event, db: Session) -> List[models.Alert]:
 
         alerts.append(
             models.Alert(
-                rule_id=rule_id,
-                severity=str(severity),
-                title=title,
+                rule_id=_fit(rule_id, "rule_id"),
+                severity=_fit(severity, "severity"),
+                title=_fit(title, "title"),
                 description=_interpolate(rule.get("description", ""), event, extra),
-                dedup_key=dedup_key,
-                tactic=tactic,
-                technique=technique,
+                dedup_key=_fit_dedup_key(dedup_key),
+                tactic=_fit(tactic, "tactic"),
+                technique=_fit(technique, "technique"),
             )
         )
     return alerts

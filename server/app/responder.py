@@ -5,7 +5,9 @@ alert's rule is in the policy set, the event's source IP is added to the blockli
 mirrored in memory). `BlocklistMiddleware` then rejects further requests from that IP with 403.
 Every block is written to the audit log.
 """
+import ipaddress
 import logging
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
@@ -54,11 +56,22 @@ def unblock_ip(db: Session, ip: str) -> bool:
     return removed
 
 
+def as_ip(value: Any) -> Optional[str]:
+    """The address in its usual spelling, or None: event data is written by others, so a "source
+    IP" can be a host name, a 5 KB string or a dict. None of those can ever match a request."""
+    try:
+        ip = str(ipaddress.ip_address(str(value)))
+    except ValueError:
+        return None
+    # "fe80::1%<zone>" is valid with a zone of any length.
+    return ip if len(ip) <= models.BlockedIP.__table__.c.ip.type.length else None
+
+
 def consider(db: Session, alert: models.Alert, event: models.Event) -> None:
     """Apply the auto-block policy for a freshly created alert (no-op unless enabled)."""
     if not config.AUTO_BLOCK or alert.rule_id not in config.AUTO_BLOCK_RULES:
         return
     data = event.data or {}
-    ip = data.get("source_ip") or data.get("target_ip")
+    ip = as_ip(data.get("source_ip") or data.get("target_ip"))
     if ip and ip not in _SAFE_IPS:
         block_ip(db, ip, reason=alert.rule_id, rule_id=alert.rule_id)

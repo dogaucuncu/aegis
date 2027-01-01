@@ -14,9 +14,13 @@ ROOT = Path(__file__).resolve().parent.parent
 for pkg_dir in ["server", "ml", "scanner", "agent"]:
     sys.path.insert(0, str(ROOT / pkg_dir))
 
-# Run the server with an isolated temporary SQLite (BEFORE the app is imported).
+# Run the server with an isolated temporary SQLite (BEFORE the app is imported). CI runs the suite a
+# second time on PostgreSQL: only that one enforces String(n). The database must be a throwaway,
+# every test drops its tables.
 _TMP_DB = Path(tempfile.gettempdir()) / "aegis_test.db"
-os.environ["AEGIS_DATABASE_URL"] = f"sqlite:///{_TMP_DB.as_posix()}"
+os.environ["AEGIS_DATABASE_URL"] = os.getenv(
+    "AEGIS_TEST_DATABASE_URL", f"sqlite:///{_TMP_DB.as_posix()}"
+)
 
 
 @pytest.fixture()

@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from .. import ingest_service, models
+from .. import ingest_service, models, schemas
 from ..auth import require_api_key, require_read_auth
 from ..database import get_db
 from ..utils import now_utc
@@ -37,18 +37,18 @@ CHALLENGE_TTL_SEC = 300  # a Quote must answer a challenge no older than 5 minut
 
 
 class EnrollIn(BaseModel):
-    agent_id: str
+    agent_id: schemas.AgentId
     ak_pubkey: str  # Ed25519 public key (PEM)
     pcrs: dict  # golden baseline {index: hex}
     selection: Optional[List[int]] = None
 
 
 class ChallengeIn(BaseModel):
-    agent_id: str
+    agent_id: schemas.AgentId
 
 
 class QuoteIn(BaseModel):
-    agent_id: str
+    agent_id: schemas.AgentId
     quote: dict
 
 

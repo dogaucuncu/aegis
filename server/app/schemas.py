@@ -1,9 +1,15 @@
 """Pydantic schemas (request/response contracts)."""
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+# Limits of the columns in models.py. PostgreSQL enforces them and cannot store NUL, so a value
+# that does not fit has to be refused here (422); otherwise it is an HTTP 500 at INSERT time.
+_NO_NUL = r"^[^\x00]*$"
+AgentId = Annotated[str, Field(max_length=128, pattern=_NO_NUL)]
+EventType = Annotated[str, Field(max_length=64, pattern=_NO_NUL)]
 
 
 class AlertStatus(str, Enum):
@@ -16,8 +22,8 @@ class AlertStatus(str, Enum):
 
 
 class EventIn(BaseModel):
-    agent_id: str
-    event_type: str
+    agent_id: AgentId
+    event_type: EventType
     timestamp: Optional[datetime] = None
     data: Dict[str, Any] = {}
 
@@ -63,9 +69,9 @@ class AlertOut(BaseModel):
 class TriageIn(BaseModel):
     """Partial triage update; only provided fields are changed."""
 
-    assignee: Optional[str] = None
-    note: Optional[str] = None
-    tags: Optional[str] = None
+    assignee: Optional[str] = Field(None, max_length=128, pattern=_NO_NUL)
+    note: Optional[str] = Field(None, pattern=_NO_NUL)
+    tags: Optional[str] = Field(None, max_length=256, pattern=_NO_NUL)
 
 
 class AgentOut(BaseModel):
