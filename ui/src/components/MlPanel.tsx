@@ -1,10 +1,10 @@
+import { LIST_LIMIT } from "../api";
 import type { Alert } from "../api";
+import { countUpTo } from "../summary";
 import { CpuIcon } from "./icons";
 
 // ML view: NIDS anomaly + phishing detections (rule_id "ml-*").
-export function MlPanel({ alerts }: { alerts: Alert[] }) {
-  const ml = alerts.filter((a) => a.rule_id.startsWith("ml-"));
-
+export function MlPanel({ alerts: ml }: { alerts: Alert[] }) {
   return (
     <div className="panel">
       <div className="panel-header">
@@ -14,7 +14,7 @@ export function MlPanel({ alerts }: { alerts: Alert[] }) {
           </span>
           ML Tespitleri
         </span>
-        <span className="font-mono text-xs text-slate-500">{ml.length} kayıt</span>
+        <span className="font-mono text-xs text-slate-500">{countUpTo(LIST_LIMIT, ml.length)} kayıt</span>
       </div>
       <ul className="max-h-72 divide-y divide-white/[0.04] overflow-auto">
         {ml.length === 0 && (

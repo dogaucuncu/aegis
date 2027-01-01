@@ -1,14 +1,16 @@
 """Event query endpoints + log integrity verification."""
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .. import integrity, models, schemas
 from ..database import get_db
 
 router = APIRouter(prefix="/api", tags=["events"])
+
+PAGE = 5_000  # events the integrity check reads at once
 
 
 @router.get("/events", response_model=List[schemas.EventOut])
@@ -38,18 +40,42 @@ def list_events(
     return query.order_by(models.Event.id.desc()).limit(limit).all()
 
 
-def _cut_off(head: Optional[models.ChainHead], events: List[models.Event]) -> Optional[str]:
-    """What is wrong with the end of the log, if anything.
+def _all_events(db: Session) -> Iterator[models.Event]:
+    """Oldest first, and never all of them in memory: after a few days that would be gigabytes."""
+    event, last = models.Event, 0
+    while page := db.query(event).filter(event.id > last).order_by(event.id).limit(PAGE).all():
+        yield from page
+        last = page[-1].id
 
-    A chain whose newest links were deleted is still a valid, shorter chain, and the newest events are
-    the ones an intruder wants to remove. Only the separate record of the last hash shows it.
-    """
-    last = head.last_hash if head is not None else None
-    if last is None:
-        return "The record of the newest event is missing." if events else None
-    if any(ev.hash == last for ev in reversed(events)):
-        return None
-    return f"Events recorded after #{events[-1].id} are missing." if events else "All events are missing."
+
+def _check_chain(db: Session) -> schemas.IntegrityResult:
+    # The head first: events that arrive between the two queries come after the one it names.
+    head = db.get(models.ChainHead, 1)
+    newest = head.last_hash if head is not None else None
+    total, last_id, prev_hash, newest_found = 0, None, None, False
+    for ev in _all_events(db):
+        if not integrity.hash_fits(ev, prev_hash if total else ev.prev_hash):
+            return schemas.IntegrityResult(
+                total_events=db.query(func.count(models.Event.id)).scalar(),
+                valid=False,
+                broken_at_event_id=ev.id,
+                message=f"Chain broken: event #{ev.id} may have been tampered with.",
+            )
+        total, last_id, prev_hash = total + 1, ev.id, ev.hash
+        newest_found = newest_found or ev.hash == newest
+
+    # A chain whose newest links were deleted is still a valid, shorter chain, and the newest events are
+    # the ones an intruder wants to remove. Only the separate record of the last hash shows it.
+    problem = None
+    if newest is None:
+        problem = "The record of the newest event is missing." if total else None
+    elif not newest_found:
+        problem = f"Events recorded after #{last_id} are missing." if total else "All events are missing."
+    return schemas.IntegrityResult(
+        total_events=total,
+        valid=problem is None,
+        message=problem or "The entire log chain integrity was verified.",
+    )
 
 
 @router.get("/integrity/verify", response_model=schemas.IntegrityResult)
@@ -58,24 +84,9 @@ def verify_integrity(db: Session = Depends(get_db)):
 
     Anchors on the earliest remaining event's stored prev_hash so the chain stays verifiable
     after retention pruning (see maintenance.prune)."""
-    # The head first: events that arrive between the two queries come after the one it names.
-    head = db.get(models.ChainHead, 1)
-    events = db.query(models.Event).order_by(models.Event.id.asc()).all()
-    prev_hash = events[0].prev_hash if events else None
-    for ev in events:
-        if not integrity.hash_fits(ev, prev_hash):
-            return schemas.IntegrityResult(
-                total_events=len(events),
-                valid=False,
-                broken_at_event_id=ev.id,
-                message=f"Chain broken: event #{ev.id} may have been tampered with.",
-            )
-        prev_hash = ev.hash
-    problem = _cut_off(head, events)
-    if problem:
-        return schemas.IntegrityResult(total_events=len(events), valid=False, message=problem)
-    return schemas.IntegrityResult(
-        total_events=len(events),
-        valid=True,
-        message="The entire log chain integrity was verified.",
-    )
+    result = _check_chain(db)
+    if not result.valid:
+        # Old events may have been pruned between two pages, which is no tampering: look again.
+        db.rollback()
+        result = _check_chain(db)
+    return result

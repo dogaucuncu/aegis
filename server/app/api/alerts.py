@@ -3,7 +3,7 @@ import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
@@ -18,6 +18,7 @@ audit = logging.getLogger("aegis.audit")
 def list_alerts(
     severity: Optional[str] = None,
     status: Optional[str] = None,
+    rule: Optional[str] = Query(None, description="rule id or its beginning: vuln- = all scanner findings"),
     q: Optional[str] = Query(None, description="case-insensitive match on title/description"),
     since: Optional[schemas.UtcTime] = None,
     until: Optional[schemas.UtcTime] = None,
@@ -26,9 +27,12 @@ def list_alerts(
 ):
     query = db.query(models.Alert)
     if severity:
-        query = query.filter(models.Alert.severity == severity)
+        # New alerts have it in lower case, older ones as the sender wrote it.
+        query = query.filter(func.lower(models.Alert.severity) == severity.lower())
     if status:
         query = query.filter(models.Alert.status == status)
+    if rule:
+        query = query.filter(models.Alert.rule_id.startswith(rule, autoescape=True))
     if q:
         like = f"%{q}%"
         query = query.filter(

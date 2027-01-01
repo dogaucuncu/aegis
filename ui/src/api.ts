@@ -1,5 +1,5 @@
 // REST client for the Aegis SOC server.
-const BASE = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
+const BASE = import.meta.env?.VITE_API_URL ?? "http://127.0.0.1:8000"; // (the tests run without Vite)
 
 export interface Alert {
   id: number;
@@ -86,32 +86,80 @@ export interface Attestation {
   last_seen?: string | null;
 }
 
-// Server timestamps are naive UTC (no tz suffix); parse them as UTC, not browser-local.
-export function parseServerDate(ts: string): Date {
-  return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(ts) ? ts : ts + "Z");
+// Which alerts to list; "" = all. `rule` is a rule id or its beginning.
+export interface AlertFilter {
+  severity?: string;
+  status?: string;
+  rule?: string;
 }
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(BASE + path);
-  if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
-  return res.json() as Promise<T>;
+export const LIST_LIMIT = 200; // alerts or events in a list
+export const PORT_REPORT_LIMIT = 1000; // the most the server gives at once
+
+// The server is there but said no. `message` has its reason.
+export class ApiError extends Error {
+  readonly status: number;
+  readonly keySent: boolean;
+
+  constructor(status: number, message: string, keySent: boolean) {
+    super(message);
+    this.status = status;
+    this.keySent = keySent;
+  }
 }
+
+// Kept only until the tab is closed: an API key may do everything, and the next person at this
+// computer should not find it.
+const KEY_ITEM = "aegis-api-key";
+let apiKey = "";
+try {
+  apiKey = sessionStorage.getItem(KEY_ITEM) ?? "";
+} catch {
+  /* The browser allows no storage: the key is forgotten when the page is loaded again. */
+}
+
+export function setApiKey(key: string) {
+  apiKey = key;
+  try {
+    sessionStorage.setItem(KEY_ITEM, key);
+  } catch {
+    /* as above */
+  }
+}
+
+async function refusal(path: string, res: Response): Promise<ApiError> {
+  const detail = (await res.json().catch(() => null))?.detail ?? res.statusText;
+  const reason = Array.isArray(detail) ? detail.map((d) => d.msg).join(", ") : String(detail);
+  return new ApiError(res.status, `HTTP ${res.status} ${reason} (${path.split("?")[0]})`, apiKey !== "");
+}
+
+// Every request goes through here. Fails with an ApiError, or with another Error if no answer came.
+export async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (apiKey) headers.set("X-API-Key", apiKey);
+  const res = await fetch(BASE + path, { signal: AbortSignal.timeout(60_000), ...init, headers });
+  if (!res.ok) throw await refusal(path, res);
+  return res;
+}
+
+const get = <T>(path: string) => request(path).then((res) => res.json() as Promise<T>);
 
 export const api = {
   base: BASE,
-  alerts: () => get<Alert[]>("/api/alerts?limit=200"),
-  events: () => get<AegisEvent[]>("/api/events?limit=200"),
+  alerts: (filter: AlertFilter = {}) =>
+    get<Alert[]>(`/api/alerts?${new URLSearchParams({ limit: String(LIST_LIMIT), ...filter })}`),
+  events: () => get<AegisEvent[]>(`/api/events?limit=${LIST_LIMIT}`),
+  openPorts: () => get<AegisEvent[]>(`/api/events?event_type=open_port&limit=${PORT_REPORT_LIMIT}`),
   agents: () => get<Agent[]>("/api/agents"),
   integrity: () => get<Integrity>("/api/integrity/verify"),
   stats: () => get<Stats>("/api/stats"),
   blocklist: () => get<BlockedIP[]>("/api/blocklist"),
   attestation: () => get<Attestation[]>("/api/attest/status"),
-  unblockIp: (ip: string) =>
-    fetch(`${BASE}/api/blocklist/${encodeURIComponent(ip)}`, { method: "DELETE" }),
+  unblockIp: (ip: string) => request(`/api/blocklist/${encodeURIComponent(ip)}`, { method: "DELETE" }),
   updateAlertStatus: (id: number, status: string) =>
-    fetch(`${BASE}/api/alerts/${id}/status?status=${status}`, { method: "POST" }),
+    request(`/api/alerts/${id}/status?status=${status}`, { method: "POST" }),
   updateAlertTriage: (id: number, body: Triage) =>
-    fetch(`${BASE}/api/alerts/${id}/triage`, {
+    request(`/api/alerts/${id}/triage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

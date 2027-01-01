@@ -1,12 +1,11 @@
 import type { AegisEvent } from "../api";
+import { when } from "../time";
 import { ServerIcon, LockIcon } from "./icons";
 
 interface Props {
   events: AegisEvent[];
-}
-
-function fmt(ts: string) {
-  return new Date(ts).toLocaleTimeString();
+  /** All there are; `events` has the newest of them. */
+  total: number;
 }
 
 const TYPE_COLORS: Record<string, string> = {
@@ -19,7 +18,7 @@ const TYPE_COLORS: Record<string, string> = {
   file_change: "text-orange-300",
 };
 
-export function EventsTable({ events }: Props) {
+export function EventsTable({ events, total }: Props) {
   return (
     <div className="panel overflow-hidden">
       <div className="panel-header">
@@ -29,7 +28,9 @@ export function EventsTable({ events }: Props) {
           </span>
           Telemetri Akışı
         </span>
-        <span className="font-mono text-xs text-slate-500">{events.length} olay</span>
+        <span className="font-mono text-xs text-slate-500">
+          {total > events.length ? `son ${events.length} / ${total}` : events.length} olay
+        </span>
       </div>
       <div className="max-h-[60vh] overflow-auto">
         <table className="w-full text-left text-sm">
@@ -65,7 +66,7 @@ export function EventsTable({ events }: Props) {
                 </td>
                 <td className="px-4 py-2.5 text-slate-300">{e.agent_id}</td>
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{summarize(e)}</td>
-                <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{fmt(e.timestamp)}</td>
+                <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{when(e.timestamp)}</td>
               </tr>
             ))}
           </tbody>

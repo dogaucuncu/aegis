@@ -1,8 +1,10 @@
-import { useCallback, useRef, useState } from "react";
-import { api } from "./api";
-import type { Alert, AegisEvent, Agent, Integrity, Stats, BlockedIP, Triage, Attestation } from "./api";
+import { useRef, useState } from "react";
+import { api, ApiError } from "./api";
+import type { AlertFilter } from "./api";
 import { usePolling } from "./hooks/usePolling";
 import { useSSE } from "./hooks/useSSE";
+import { countSeverities } from "./summary";
+import { clock } from "./time";
 import { StatCard } from "./components/StatCard";
 import { IntegrityBadge } from "./components/IntegrityBadge";
 import { AlertsTable } from "./components/AlertsTable";
@@ -14,6 +16,7 @@ import { SeverityChart } from "./components/SeverityChart";
 import { ThreatOverview } from "./components/ThreatOverview";
 import { BlocklistPanel } from "./components/BlocklistPanel";
 import { AttestationPanel } from "./components/AttestationPanel";
+import { Problem } from "./components/Problem";
 import {
   ShieldCheckIcon,
   ActivityIcon,
@@ -22,74 +25,83 @@ import {
   BoltIcon,
 } from "./components/icons";
 
-function clock(d: Date) {
-  return d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// Something the user wanted to change and the server did not.
+interface Failure {
+  what: string;
+  error: Error;
+  retry: () => void;
+}
+
+function connectionState(error: Error | null | undefined): string {
+  if (!error) return "Sunucu bağlı";
+  if (!(error instanceof ApiError)) return "Sunucuya erişilemiyor";
+  return error.status === 401 ? "API anahtarı gerekli" : "Sunucu hata veriyor";
 }
 
 export default function App() {
+  const [filter, setFilter] = useState<AlertFilter>({});
+
   // Since SSE drives live updates, polling remains as a slow fallback.
-  const alertsQ = usePolling<Alert[]>(api.alerts, 15000);
-  const eventsQ = usePolling<AegisEvent[]>(api.events, 15000);
-  const agentsQ = usePolling<Agent[]>(api.agents, 15000);
-  const integrityQ = usePolling<Integrity>(api.integrity, 15000);
-  const statsQ = usePolling<Stats>(api.stats, 15000);
-  const blocklistQ = usePolling<BlockedIP[]>(api.blocklist, 15000);
-  const attestQ = usePolling<Attestation[]>(api.attestation, 15000);
+  const statsQ = usePolling(api.stats);
+  const alertsQ = usePolling(() => api.alerts(filter), { key: JSON.stringify(filter) });
+  const eventsQ = usePolling(api.events);
+  const portsQ = usePolling(api.openPorts);
+  const vulnsQ = usePolling(() => api.alerts({ rule: "vuln-" }));
+  const mlQ = usePolling(() => api.alerts({ rule: "ml-" }));
+  const agentsQ = usePolling(api.agents);
+  const blocklistQ = usePolling(api.blocklist);
+  const attestQ = usePolling(api.attestation);
+  const live = [statsQ, alertsQ, eventsQ, portsQ, vulnsQ, mlQ, agentsQ, blocklistQ, attestQ];
+  const refresh = () => live.forEach((q) => q.refresh());
+
+  // Much less often: the server recomputes the hash of every event for it.
+  const integrityQ = usePolling(api.integrity, { every: 300_000 });
+
+  const error = [...live, integrityQ].find((q) => q.error)?.error;
+  const loaded = live.some((q) => q.data);
+  const stats = statsQ.data;
+  const severities = countSeverities(stats?.by_severity ?? {});
 
   const [liveCount, setLiveCount] = useState(0);
-  const [lastUpdate, setLastUpdate] = useState(() => new Date());
-  const refreshTimer = useRef<number | null>(null);
+  const refreshTimer = useRef(0);
+  const lastRefresh = useRef(0);
 
-  // SSE: when a new alert arrives, refresh all data (debounced) + increment the live counter.
-  useSSE(`${api.base}/api/stream`, "alert", () => {
+  // SSE: count a new alert and load everything again. At most every 3 seconds: an attack can raise many.
+  useSSE("/api/stream", "alert", () => {
     setLiveCount((c) => c + 1);
-    if (refreshTimer.current != null) return;
+    if (refreshTimer.current) return;
     refreshTimer.current = window.setTimeout(() => {
-      refreshTimer.current = null;
-      alertsQ.refresh();
-      eventsQ.refresh();
-      agentsQ.refresh();
-      integrityQ.refresh();
-      statsQ.refresh();
-      blocklistQ.refresh();
-      attestQ.refresh();
-      setLastUpdate(new Date());
-    }, 400);
+      refreshTimer.current = 0;
+      lastRefresh.current = Date.now();
+      refresh();
+    }, Math.max(400, lastRefresh.current + 3000 - Date.now()));
   });
 
-  const alerts = alertsQ.data ?? [];
-  const events = eventsQ.data ?? [];
-  const agents = agentsQ.data ?? [];
-  const blocked = blocklistQ.data ?? [];
-  const attestations = attestQ.data ?? [];
-  const highCount = alerts.filter((a) => a.severity === "high").length;
-  const openCount = alerts.filter((a) => a.status === "open").length;
-  const connected = !alertsQ.error;
+  const [failure, setFailure] = useState<Failure | null>(null);
 
-  const handleStatusChange = useCallback(
-    async (id: number, status: string) => {
-      await api.updateAlertStatus(id, status);
-      alertsQ.refresh();
-    },
-    [alertsQ],
-  );
+  // Resolves to false, and the page says why, if the server did not do it.
+  const change = async (what: string, action: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await action();
+      return true;
+    } catch (e) {
+      setFailure({ what, error: e as Error, retry: () => change(what, action) });
+      return false;
+    } finally {
+      refresh();
+    }
+  };
 
-  const handleTriage = useCallback(
-    async (id: number, body: Triage) => {
-      await api.updateAlertTriage(id, body);
-      alertsQ.refresh();
-    },
-    [alertsQ],
-  );
+  const retry = () => {
+    setFailure(null);
+    failure?.retry();
+  };
 
-  const handleUnblock = useCallback(
-    async (ip: string) => {
-      await api.unblockIp(ip);
-      blocklistQ.refresh();
-      statsQ.refresh();
-    },
-    [blocklistQ, statsQ],
-  );
+  const keyEntered = () => {
+    refresh();
+    integrityQ.refresh();
+    retry();
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-5 py-7 sm:px-6">
@@ -121,21 +133,19 @@ export default function App() {
             aria-live="polite"
           >
             <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
-              {connected && (
+              {!error && (
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/70" />
               )}
               <span
                 className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
-                  connected ? "bg-emerald-400" : "bg-red-500"
+                  error ? "bg-red-500" : "bg-emerald-400"
                 }`}
               />
             </span>
-            <span className="text-xs text-slate-400">
-              {connected ? "Sunucu bağlı" : "Sunucuya erişilemiyor"}
-            </span>
-            {connected && (
+            <span className="text-xs text-slate-400">{connectionState(error)}</span>
+            {statsQ.updated && (
               <span className="hidden font-mono text-[11px] text-slate-600 sm:inline">
-                · {clock(lastUpdate)}
+                · {clock(statsQ.updated)}
               </span>
             )}
           </div>
@@ -148,100 +158,123 @@ export default function App() {
         aria-hidden="true"
       />
 
-      {alertsQ.error && (
+      {error && (
         <div className="mb-5 flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
           <AlertTriangleIcon size={17} className="mt-0.5 shrink-0 text-red-300" />
           <div>
-            Sunucuya bağlanılamadı (<span className="font-mono">{api.base}</span>). Sunucunun
-            çalıştığından emin olun:
-            <code className="ml-1 rounded bg-black/30 px-1.5 py-0.5 font-mono text-xs text-red-100">
-              uvicorn app.main:app --port 8000
-            </code>
+            <Problem error={error} onKey={keyEntered} />
+            {!(error instanceof ApiError) && (
+              <>
+                {" "}
+                <span className="font-mono">{api.base}</span> çalışıyor mu?
+                <code className="mx-1.5 rounded bg-black/30 px-1.5 py-0.5 font-mono text-xs text-red-100">
+                  uvicorn app.main:app --port 8000
+                </code>
+                Çalışıyorsa günlüğüne bakın; bu sayfanın adresi de{" "}
+                <code className="font-mono text-xs">AEGIS_CORS_ORIGINS</code> içinde olmalı.
+              </>
+            )}
           </div>
         </div>
       )}
 
-      {/* Stat cards */}
-      <section className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="animate-fade-in-up" style={{ animationDelay: "0ms" }}>
-          <StatCard
-            label="Toplam Uyarı"
-            value={alerts.length}
-            icon={<ActivityIcon size={16} />}
-            tone="text-slate-100"
-          />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "60ms" }}>
-          <StatCard
-            label="Yüksek Önem"
-            value={highCount}
-            icon={<AlertTriangleIcon size={16} />}
-            tone="text-red-400"
-            hint="önem = yüksek"
-          />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "120ms" }}>
-          <StatCard
-            label="Açık Uyarılar"
-            value={openCount}
-            icon={<LayersIcon size={16} />}
-            tone="text-sky-400"
-            hint="durum = açık"
-          />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "180ms" }}>
-          <IntegrityBadge integrity={integrityQ.data} />
-        </div>
-      </section>
+      {!loaded && !error && <p className="py-16 text-center text-sm text-slate-500">Yükleniyor…</p>}
 
-      {/* Severity distribution */}
-      <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "220ms" }}>
-        <SeverityChart alerts={alerts} />
-      </div>
+      {/* Not before the first answer: "0 uyarı" would be a claim nobody has checked. */}
+      {loaded && (
+        <>
+          {/* Stat cards */}
+          <section className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <div className="animate-fade-in-up" style={{ animationDelay: "0ms" }}>
+              <StatCard
+                label="Toplam Uyarı"
+                value={stats?.alerts_total ?? "—"}
+                icon={<ActivityIcon size={16} />}
+                tone="text-slate-100"
+              />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "60ms" }}>
+              <StatCard
+                label="Yüksek Önem"
+                value={stats ? severities.critical + severities.high : "—"}
+                icon={<AlertTriangleIcon size={16} />}
+                tone="text-red-400"
+                hint="önem = kritik, yüksek"
+              />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "120ms" }}>
+              <StatCard
+                label="Açık Uyarılar"
+                value={stats?.alerts_open ?? "—"}
+                icon={<LayersIcon size={16} />}
+                tone="text-sky-400"
+                hint="durum = açık"
+              />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "180ms" }}>
+              <IntegrityBadge check={integrityQ} />
+            </div>
+          </section>
 
-      {/* Threat overview (MITRE tactics + top rules) */}
-      <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "240ms" }}>
-        <ThreatOverview stats={statsQ.data} />
-      </div>
+          {/* Severity distribution */}
+          <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "220ms" }}>
+            <SeverityChart counts={severities} />
+          </div>
 
-      {/* Endpoint integrity — TPM 2.0 measured-boot attestation */}
-      <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "250ms" }}>
-        <AttestationPanel endpoints={attestations} />
-      </div>
+          {/* Threat overview (MITRE tactics + top rules) */}
+          <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "240ms" }}>
+            <ThreatOverview stats={stats} />
+          </div>
 
-      {/* Red Team + ML panels */}
-      <div className="mb-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div className="animate-fade-in-up" style={{ animationDelay: "260ms" }}>
-          <ScanPanel alerts={alerts} events={events} />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "300ms" }}>
-          <MlPanel alerts={alerts} />
-        </div>
-      </div>
+          {/* Endpoint integrity — TPM 2.0 measured-boot attestation */}
+          <div className="mb-6 animate-fade-in-up" style={{ animationDelay: "250ms" }}>
+            <AttestationPanel endpoints={attestQ.data ?? []} />
+          </div>
 
-      {/* Agent inventory + auto-response blocklist */}
-      <div className="mb-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div className="animate-fade-in-up" style={{ animationDelay: "320ms" }}>
-          <AgentsPanel agents={agents} />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "340ms" }}>
-          <BlocklistPanel blocked={blocked} onUnblock={handleUnblock} />
-        </div>
-      </div>
+          {/* Red Team + ML panels */}
+          <div className="mb-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="animate-fade-in-up" style={{ animationDelay: "260ms" }}>
+              <ScanPanel vulns={vulnsQ.data ?? []} portReports={portsQ.data ?? []} />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "300ms" }}>
+              <MlPanel alerts={mlQ.data ?? []} />
+            </div>
+          </div>
 
-      {/* Tables */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div className="animate-fade-in-up" style={{ animationDelay: "360ms" }}>
-          <AlertsTable
-            alerts={alerts}
-            onStatusChange={handleStatusChange}
-            onTriage={handleTriage}
-          />
-        </div>
-        <div className="animate-fade-in-up" style={{ animationDelay: "400ms" }}>
-          <EventsTable events={events} />
-        </div>
-      </div>
+          {/* Agent inventory + auto-response blocklist */}
+          <div className="mb-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="animate-fade-in-up" style={{ animationDelay: "320ms" }}>
+              <AgentsPanel agents={agentsQ.data ?? []} />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "340ms" }}>
+              <BlocklistPanel
+                blocked={blocklistQ.data ?? []}
+                onUnblock={(ip) => change(`${ip} engeli kaldırılamadı.`, () => api.unblockIp(ip))}
+              />
+            </div>
+          </div>
+
+          {/* Tables */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="animate-fade-in-up" style={{ animationDelay: "360ms" }}>
+              <AlertsTable
+                alerts={alertsQ.data ?? []}
+                filter={filter}
+                onFilter={setFilter}
+                onStatusChange={(a, status) =>
+                  change(`“${a.title}” uyarısının durumu değiştirilemedi.`, () => api.updateAlertStatus(a.id, status))
+                }
+                onAssign={(a, assignee) =>
+                  change(`“${a.title}” uyarısına kişi atanamadı.`, () => api.updateAlertTriage(a.id, { assignee }))
+                }
+              />
+            </div>
+            <div className="animate-fade-in-up" style={{ animationDelay: "400ms" }}>
+              <EventsTable events={eventsQ.data ?? []} total={stats?.events_total ?? 0} />
+            </div>
+          </div>
+        </>
+      )}
 
       <footer className="mt-9 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-white/[0.05] pt-5 text-center text-xs text-slate-600">
         <span className="font-semibold text-slate-500">Aegis mini-SOC</span>
@@ -249,9 +282,27 @@ export default function App() {
         <span>Mavi + Kırmızı + ML + Kripto</span>
         <span className="text-slate-700">·</span>
         <span className="font-mono">
-          {events.length} olay, {alerts.length} uyarı izleniyor
+          {stats?.events_total ?? "—"} olay, {stats?.alerts_total ?? "—"} uyarı
         </span>
       </footer>
+
+      {failure && (
+        <div
+          role="alert"
+          className="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-2xl rounded-xl border border-red-500/40 bg-[#2b1019] px-4 py-3 text-sm text-red-100 shadow-2xl"
+        >
+          <p className="mb-1 font-semibold">{failure.what}</p>
+          <Problem error={failure.error} onKey={keyEntered} />
+          <div className="mt-2 flex gap-4 text-xs font-medium text-sky-300">
+            <button onClick={retry} className="cursor-pointer hover:underline">
+              Yeniden dene
+            </button>
+            <button onClick={() => setFailure(null)} className="cursor-pointer hover:underline">
+              Kapat
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

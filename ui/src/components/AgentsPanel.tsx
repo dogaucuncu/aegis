@@ -1,5 +1,5 @@
-import { parseServerDate } from "../api";
 import type { Agent } from "../api";
+import { parseServerDate } from "../time";
 import { ServerIcon } from "./icons";
 
 // An agent is considered "online" if its last heartbeat is within this window.

@@ -309,6 +309,7 @@ py -3.13 -m venv .venv-dev
 .\.venv-dev\Scripts\python.exe -m pip install -r requirements-dev.txt -e crypto
 .\.venv-dev\Scripts\python.exe -m pytest -q        # tests
 .\.venv-dev\Scripts\python.exe -m ruff check .     # lint
+cd ui; npm ci; npm test                            # dashboard (Node 22.18 or newer)
 ```
 - **Tests:** `tests/` — rule engine, crypto round-trip/forged-signature/**PFS**/**padding-oracle**,
   hash-chain, secure ingestion (valid/forged/wrong-key/replay/stale), auth + **brute-force**,
@@ -316,14 +317,15 @@ py -3.13 -m venv .venv-dev
   ML (phishing/UEBA/**DGA**/adversarial), **M6** (canary/blocklist/stats/reload), and
   **M7 TPM attestation** (Quote verify / PCR-drift / replay / forgery).
 - **CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml) — ruff + pytest (on SQLite and on PostgreSQL) + ml-train smoke +
-  `pip-audit`; plus [CodeQL](.github/workflows/codeql.yml) (SAST) and [Dependabot](.github/dependabot.yml).
+  `pip-audit`, dashboard build and tests, the Docker stack; plus [CodeQL](.github/workflows/codeql.yml) (SAST) and [Dependabot](.github/dependabot.yml).
 - **Migrations:** `cd server; alembic upgrade head` (use `AEGIS_AUTO_CREATE=0` in production).
 - **API security:** `AEGIS_API_KEYS` (X-API-Key, constant-time compare, shown in `/docs`),
   `AEGIS_REQUIRE_AUTH_READS` (also gate read endpoints), `AEGIS_CORS_ORIGINS`,
   `AEGIS_RATE_LIMIT_PER_MIN` — copy [.env.example](.env.example) to `.env` and edit it there.
   With keys set, everything that sends events needs one in its environment variable `AEGIS_API_KEY`:
   agents, the scanner, the honeypot and the demo scripts. Give each its own, so that the audit log
-  tells them apart and you can withdraw one without touching the others.
+  tells them apart and you can withdraw one without touching the others. The dashboard asks for a key
+  as soon as the server wants one and keeps it until its browser tab is closed.
 - **Operations:** `GET /health` (DB ping, for liveness probes); `X-Request-ID` correlation id on
   every response. Alert changes, blocks (by hand and automatic), unblocks and TPM enrollments are
   written to an audit log, with the place of the API key that was used (`key#1` is the first one in
@@ -341,8 +343,9 @@ py -3.13 -m venv .venv-dev
 - **Notifications:** set `AEGIS_WEBHOOK_URL` to receive a Slack-compatible webhook on each new
   high- or critical-severity alert.
 - **MITRE ATT&CK:** detection rules carry `tactic`/`technique`, surfaced on alerts and as a UI badge.
-- **Filtering:** `/api/alerts` & `/api/events` accept `q` (text), `since`, `until`; the alerts
-  table has a severity/status/search filter bar.
+- **Filtering:** `/api/alerts` & `/api/events` accept `q` (text), `since`, `until`, alerts also
+  `severity`, `status` and `rule` (an id or its beginning: `vuln-`); the alerts table has a
+  severity/status/search filter bar.
 
 Hardening applied: deprecation cleanup, pytest+CI (+pip-audit/CodeQL/Dependabot), API-key auth
 (constant-time) + optional read-auth + CORS + rate-limit, replay protection, ECDH key management,

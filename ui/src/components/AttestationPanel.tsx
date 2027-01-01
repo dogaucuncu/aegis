@@ -1,5 +1,5 @@
 import type { AttestResult, Attestation } from "../api";
-import { parseServerDate } from "../api";
+import { ago } from "../time";
 import {
   AlertTriangleIcon,
   BanIcon,
@@ -7,15 +7,6 @@ import {
   ShieldCheckIcon,
   ShieldIcon,
 } from "./icons";
-
-function ago(ts?: string | null): string {
-  if (!ts) return "";
-  const secs = Math.max(0, (Date.now() - parseServerDate(ts).getTime()) / 1000);
-  if (secs < 60) return "az önce";
-  if (secs < 3600) return `${Math.floor(secs / 60)} dk önce`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)} sa önce`;
-  return `${Math.floor(secs / 86400)} gün önce`;
-}
 
 // Human-readable Turkish for the verifier's machine reason codes.
 const REASONS: Record<string, string> = {

@@ -1,28 +1,29 @@
 import { useMemo, useState } from "react";
-import { parseServerDate } from "../api";
-import type { Alert, Triage } from "../api";
-import { MitreBadge, SeverityBadge, STATUS_LABEL, STATUS_OPTIONS } from "./badges";
+import { LIST_LIMIT } from "../api";
+import type { Alert, AlertFilter } from "../api";
+import { SEVERITIES } from "../summary";
+import { when } from "../time";
+import { MitreBadge, SEVERITY_LABEL, SeverityBadge, STATUS_LABEL, STATUS_OPTIONS } from "./badges";
 import { BellIcon } from "./icons";
 
 interface Props {
+  /** The newest alerts that match `filter`. */
   alerts: Alert[];
-  onStatusChange: (id: number, status: string) => void;
-  onTriage: (id: number, body: Triage) => void;
+  filter: AlertFilter;
+  onFilter: (filter: AlertFilter) => void;
+  onStatusChange: (alert: Alert, status: string) => void;
+  /** Resolves to false if it could not be saved. */
+  onAssign: (alert: Alert, assignee: string) => Promise<boolean>;
 }
 
-function fmt(ts: string) {
-  return parseServerDate(ts).toLocaleTimeString();
-}
-
-export function AlertsTable({ alerts, onStatusChange, onTriage }: Props) {
-  const [severity, setSeverity] = useState("");
-  const [status, setStatus] = useState("");
+export function AlertsTable({ alerts, filter, onFilter, onStatusChange, onAssign }: Props) {
+  const { severity = "", status = "" } = filter;
   const [q, setQ] = useState("");
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return alerts.filter((a) => {
-      if (severity && a.severity !== severity) return false;
+      if (severity && a.severity.toLowerCase() !== severity) return false;
       if (status && a.status !== status) return false;
       if (needle) {
         const hay = `${a.title} ${a.description} ${a.rule_id} ${a.agent_id ?? ""} ${a.technique ?? ""}`.toLowerCase();
@@ -54,18 +55,20 @@ export function AlertsTable({ alerts, onStatusChange, onTriage }: Props) {
           />
           <select
             value={severity}
-            onChange={(e) => setSeverity(e.target.value)}
+            onChange={(e) => onFilter({ ...filter, severity: e.target.value })}
             aria-label="Önem filtresi"
             className={inputCls}
           >
             <option value="">Tüm önemler</option>
-            <option value="high">Yüksek</option>
-            <option value="medium">Orta</option>
-            <option value="low">Düşük</option>
+            {SEVERITIES.map((s) => (
+              <option key={s} value={s}>
+                {SEVERITY_LABEL[s]}
+              </option>
+            ))}
           </select>
           <select
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
+            onChange={(e) => onFilter({ ...filter, status: e.target.value })}
             aria-label="Durum filtresi"
             className={inputCls}
           >
@@ -76,7 +79,10 @@ export function AlertsTable({ alerts, onStatusChange, onTriage }: Props) {
               </option>
             ))}
           </select>
-          <span className="font-mono text-xs text-slate-500">{filtered.length} kayıt</span>
+          <span className="font-mono text-xs text-slate-500">
+            {alerts.length < LIST_LIMIT ? "" : `son ${LIST_LIMIT} içinde `}
+            {filtered.length} kayıt
+          </span>
         </div>
       </div>
       <div className="max-h-[60vh] overflow-auto">
@@ -134,23 +140,27 @@ export function AlertsTable({ alerts, onStatusChange, onTriage }: Props) {
                 <td className="px-4 py-2.5 align-top text-slate-300">{a.agent_id ?? "—"}</td>
                 <td className="px-4 py-2.5 align-top">
                   <input
+                    key={a.assignee} // somebody else may have changed it
                     defaultValue={a.assignee ?? ""}
+                    maxLength={128}
                     placeholder="—"
                     aria-label={`${a.title} için atanan`}
-                    onBlur={(e) => {
-                      const v = e.target.value.trim();
-                      if (v !== (a.assignee ?? "")) onTriage(a.id, { assignee: v });
+                    onBlur={async (e) => {
+                      const input = e.target;
+                      const v = input.value.trim();
+                      if (v === (a.assignee ?? "")) return;
+                      if (!(await onAssign(a, v))) input.value = a.assignee ?? "";
                     }}
                     className={`${inputCls} w-24`}
                   />
                 </td>
                 <td className="px-4 py-2.5 align-top font-mono text-xs text-slate-400">
-                  {fmt(a.created_at)}
+                  {when(a.created_at)}
                 </td>
                 <td className="px-4 py-2.5 align-top">
                   <select
                     value={a.status}
-                    onChange={(e) => onStatusChange(a.id, e.target.value)}
+                    onChange={(e) => onStatusChange(a, e.target.value)}
                     aria-label={`${a.title} için durum`}
                     className="cursor-pointer rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-xs text-slate-200 transition-colors hover:border-white/20 focus:border-sky-400/50"
                   >
