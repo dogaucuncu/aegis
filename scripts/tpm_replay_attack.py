@@ -17,11 +17,14 @@ Usage:
 """
 import argparse
 import os
+import secrets
 
 import requests
 from aegis_crypto import keys, tpm
 
-AGENT_ID = "tpm-demo-endpoint"
+# A new endpoint for every run: the server accepts only one baseline per endpoint, and the soft-TPM
+# starts with a new key each time.
+AGENT_ID = f"tpm-demo-{secrets.token_hex(3)}"
 
 # Golden measured-boot chain (what a clean machine reports).
 GOLDEN = {
@@ -90,7 +93,7 @@ def main():
         timeout=10,
     )
     r.raise_for_status()
-    print(f"[enroll] golden baseline recorded ({r.json()['pcrs']} PCRs)\n")
+    print(f"[enroll] golden baseline of {AGENT_ID} recorded ({r.json()['pcrs']} PCRs)\n")
 
     # 1) Honest attestation -> pass.
     nonce = _challenge(soc)

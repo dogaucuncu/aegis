@@ -4,8 +4,15 @@ Unit: soft-TPM extend / quote / verify / drift.
 Integration: enroll -> challenge -> quote, with pass / drift / replay / forgery outcomes and the
 matching SOC alerts.
 """
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
 from aegis_crypto import keys, tpm
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 GOLDEN = {
     0: b"UEFI firmware v1.0",
@@ -185,3 +192,135 @@ def test_enroll_invalid_pubkey_rejected(client):
         json={"agent_id": "ep1", "ak_pubkey": "not-a-pem", "pcrs": _measure(GOLDEN)},
     )
     assert r.status_code == 400
+
+
+def _try_enroll(client, ak, pcrs, **extra):
+    return client.post("/api/attest/enroll", json={"agent_id": "ep1", "ak_pubkey": _pem(ak), "pcrs": pcrs, **extra})
+
+
+def test_enrolling_again_cannot_replace_the_baseline(client):
+    """A tampered machine that restarts must not make its new state the trusted one."""
+    ak = keys.generate_ed25519()
+    _enroll(client, ak)
+    tampered = _measure({**GOLDEN, 4: b"Boot manager: evil.efi"})
+    assert _try_enroll(client, ak, tampered).status_code == 409
+    assert _try_enroll(client, keys.generate_ed25519(), _measure(GOLDEN)).status_code == 409
+    assert _try_enroll(client, ak, tampered, replace=True).status_code == 409  # no such shortcut
+    assert _try_enroll(client, ak, _measure(GOLDEN)).status_code == 200  # the same again is fine
+
+    quote = tpm.make_quote(ak, _nonce(client), tampered)
+    res = client.post("/api/attest/quote", json={"agent_id": "ep1", "quote": quote}).json()
+    assert res["result"] == "pcr_drift"
+    assert "tpm-pcr-drift" in _alert_rule_ids(client)
+
+
+def test_an_administrator_can_accept_a_new_baseline(client):
+    """After a planned firmware update: on the server itself, not with the key every agent holds."""
+    ak = keys.generate_ed25519()
+    _enroll(client, ak)
+
+    def forget(agent_id):
+        return subprocess.run(
+            [sys.executable, "-m", "app.maintenance", "forget-baseline", agent_id],
+            cwd=Path(__file__).resolve().parent.parent / "server", env=dict(os.environ),
+            capture_output=True, text=True, timeout=120,
+        )
+
+    assert forget("nobody").returncode == 1
+    done = forget("ep1")
+    assert done.returncode == 0, done.stderr
+    assert client.post("/api/attest/challenge", json={"agent_id": "ep1"}).status_code == 404
+    updated = _measure({**GOLDEN, 0: b"UEFI firmware v2.0"})
+    assert _try_enroll(client, ak, updated).status_code == 200
+
+
+@pytest.mark.parametrize("pcrs", [{"abc": "00" * 32}, {"24": "00" * 32}, {"-1": "00" * 32},
+                                  {"0": "zz" * 32}, {"0": "00"}, {"0": 5}])
+def test_enroll_refuses_a_baseline_no_quote_can_match(client, pcrs):
+    assert _try_enroll(client, keys.generate_ed25519(), pcrs).status_code == 422
+
+
+def test_enroll_refuses_a_key_that_cannot_sign_quotes(client):
+    assert _try_enroll(client, rsa.generate_private_key(65537, 2048), _measure(GOLDEN)).status_code == 400
+
+
+@pytest.mark.parametrize("quote", [
+    {"pcrs": []}, {"pcrs": "x"}, {"pcrs": {"0": "zz"}}, {"pcrs": {"0": "00" * 32}, "selection": 7},
+    {"pcrs": {"0": "00" * 32}, "selection": ["1e999"]},
+], ids=["list", "text", "not-hex", "selection", "selection-text"])
+def test_a_malformed_quote_is_an_alert_not_a_server_error(client, quote):
+    """Anyone can send a quote. An error used up the challenge and told the SOC nothing."""
+    _enroll(client, keys.generate_ed25519())
+    body = {"nonce": _nonce(client), "pcr_digest": "x", "sig": "x", **quote}
+    r = client.post("/api/attest/quote", json={"agent_id": "ep1", "quote": body})
+    assert (r.status_code, r.json()["reason"]) == (200, "malformed_quote")
+    assert "tpm-attestation-fail" in _alert_rule_ids(client)
+
+
+def test_an_endpoint_cannot_report_its_own_verdict(client):
+    """The API key is stored on the endpoint: whoever controls it could write "pass" over the alert."""
+    ak = keys.generate_ed25519()
+    _enroll(client, ak)
+    drifted = tpm.make_quote(ak, _nonce(client), _measure({**GOLDEN, 7: b"Secure Boot: DISABLED"}))
+    client.post("/api/attest/quote", json={"agent_id": "ep1", "quote": drifted})
+    fake = {"agent_id": "ep1", "event_type": "tpm_attestation", "data": {"result": "pass"}}
+    assert client.post("/api/ingest", json={"events": [fake]}).status_code == 422
+    assert client.get("/api/attest/status").json()[0]["last_result"] == "pcr_drift"
+
+
+@pytest.fixture()
+def agent(client, tmp_path, monkeypatch):
+    """Starts the agent's own attestation code against the test server."""
+    from aegis_agent import tpm_attest
+
+    def post(url, json=None, headers=None, timeout=None):
+        return client.post(url.removeprefix("http://soc"), json=json, headers=headers)
+
+    monkeypatch.setattr(tpm_attest.requests, "post", post)
+    monkeypatch.setattr(tpm, "real_pcr_read", lambda selection: None)
+    return lambda boot=GOLDEN: tpm_attest.TpmAttestor("ep1", tmp_path / "ak.key", boot)
+
+
+def test_agent_restarted_on_a_tampered_machine_raises_the_alert(client, agent):
+    assert agent().attest("http://soc")["result"] == "pass"  # the first contact enrolls
+    evil = {**GOLDEN, 4: b"Boot manager: evil.efi"}
+    assert agent(evil).attest("http://soc")["result"] == "pcr_drift"
+    assert agent(evil).attest("http://soc")["result"] == "pcr_drift"
+    assert "tpm-pcr-drift" in _alert_rule_ids(client)
+
+
+def test_agent_enrolls_with_the_api_key(client, agent, monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config, "API_KEYS", {"k1"})
+    with pytest.raises(Exception, match="401"):
+        agent().attest("http://soc")
+    assert agent().attest("http://soc", api_key="k1")["result"] == "pass"
+
+
+def test_agent_does_not_need_the_server_when_it_starts(client, agent, tmp_path, monkeypatch):
+    """Enrollment was tried once, at the start: if the server was down then, attestation never worked."""
+    from aegis_agent import main, tpm_attest
+
+    rounds, reach = [], tpm_attest.requests.post
+
+    def post(*args, **kwargs):
+        if not rounds:
+            raise ConnectionError("the server is still starting")
+        return reach(*args, **kwargs)
+
+    def sleep(_seconds):
+        rounds.append(1)
+        if len(rounds) == 2:
+            raise KeyboardInterrupt
+
+    config = tmp_path / "config.yaml"
+    config.write_text("server_url: http://soc\nagent_id: ep1\ntpm_attest: true\ntpm_attest_interval: 0\n"
+                      f"tpm_ak_key: {(tmp_path / 'ak.key').as_posix()}\n", encoding="utf-8")
+    monkeypatch.setattr(tpm_attest.requests, "post", post)
+    monkeypatch.setattr(main.TelemetryCollector, "collect", lambda self: [])
+    monkeypatch.setattr(main.time, "sleep", sleep)
+    monkeypatch.setattr(sys, "argv", ["aegis-agent", "--config", str(config)])
+    with pytest.raises(KeyboardInterrupt):
+        main.main()
+    assert client.get("/api/attest/status").json()[0]["last_result"] == "pass"

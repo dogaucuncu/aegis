@@ -1,22 +1,34 @@
 """Rule engine — loads and evaluates YAML (Sigma-like) detection rules.
 
-The rules live in `detection_rules/*.yml`. Each rule takes an Event and returns 0+ Alerts.
-Supported ops: in, contains_any, equals, len_gte ; optional window (window-threshold).
+The rules live in `detection_rules/*.yml`. Each rule takes an Event and returns 0+ Matches.
+Supported ops: in, contains_any, equals, len_gte, gte, lt, regex_match; optional `window`
+(N similar events within a time window) or `correlation` (N earlier events of another kind).
 """
 import datetime as dt
 import hashlib
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import yaml
 from sqlalchemy.orm import Session
 
 from . import models
-from .utils import now_utc
 
 RULES_DIR = Path(__file__).resolve().parent / "detection_rules"
 _PLACEHOLDER = re.compile(r"\{([^}]+)\}")
+
+# A `window` rule is checked for every event of its type, one event at a time. It reads at most this
+# many of the latest ones, so a login flood cannot slow down everything else that is being reported.
+_WINDOW_ROWS = 500
+
+
+class Match(NamedTuple):
+    """A rule that fired: the alert, and for a rule that counts, the events it counted."""
+
+    alert: models.Alert
+    counted: Optional[list] = None
+    threshold: int = 1
 
 
 def _load_rules() -> List[dict]:
@@ -118,56 +130,61 @@ def _interpolate(template: str, event: models.Event, extra: Dict) -> str:
     return _PLACEHOLDER.sub(repl, template)
 
 
-def _window_count(rule: dict, event: models.Event, db: Session) -> Optional[int]:
-    win = rule["window"]
-    start = now_utc() - dt.timedelta(seconds=win["seconds"])
-    q = db.query(models.Event).filter(
-        models.Event.event_type == event.event_type,
-        models.Event.timestamp >= start,
+def _recent(event: models.Event, db: Session, event_type: str, seconds: float):
+    """Query for the events of a type up to `event`, newest first.
+
+    Measured from the event's own time, not from the server's clock: an agent that was cut off delivers
+    its backlog late, and its clock may be wrong. Data conditions are checked in Python, because the
+    JSON operators of PostgreSQL raise an error on text an attacker can send (a NUL character).
+    """
+    e = models.Event
+    span = min(dt.timedelta(seconds=seconds), event.timestamp - dt.datetime.min)
+    return (
+        db.query(e.id, e.agent_id, e.event_type, e.timestamp, e.data)
+        .filter(
+            e.event_type == event_type,
+            e.timestamp >= event.timestamp - span,
+            e.timestamp <= event.timestamp,
+        )
+        .order_by(e.id.desc())
     )
+
+
+def _in_window(rule: dict, event: models.Event, db: Session) -> tuple[list, int, str]:
+    """Events like this one (same type, same conditions) within the rule's time window."""
+    win = rule["window"]
+    limit = max(_WINDOW_ROWS, 10 * win["threshold"])
+    q = _recent(event, db, event.event_type, win["seconds"])
     if win.get("group_by", "agent_id") == "agent_id":
         q = q.filter(models.Event.agent_id == event.agent_id)
-    count = q.count()
-    return count if count >= win["threshold"] else None
+    rows = q.limit(limit).all()
+    found = [r for r in rows if all(_check(c, r) for c in rule.get("conditions", []))]
+    return found, win["threshold"], f"{len(found)}{'+' if len(rows) == limit else ''}"
 
 
-def _correlation_count(rule: dict, event: models.Event, db: Session) -> Optional[int]:
-    """Count prior events that, together with this triggering event, form an attack sequence.
+def _before(rule: dict, event: models.Event, db: Session) -> tuple[list, int, str]:
+    """Earlier events that, together with this triggering event, form an attack sequence.
 
     A `correlation` rule fires when >= `threshold` prior events of `prior_event_type` (matching
     `prior_conditions` and sharing the `group_by` value) occurred within `window_seconds` before
     the triggering event. Classic use: a successful login preceded by many failed attempts.
     """
     corr = rule["correlation"]
-    window = corr.get("window_seconds", 120)
-    threshold = corr.get("threshold", 5)
-    prior_type = corr.get("prior_event_type", event.event_type)
     group_by = corr.get("group_by")
-    prior_conditions = corr.get("prior_conditions", [])
-
-    start = now_utc() - dt.timedelta(seconds=window)
-    target_group = _get(event, group_by) if group_by else None
-
-    # Volumes are low (educational SOC), so filter by type/time in SQL and the rest in Python —
-    # this keeps JSON `group_by` portable across SQLite and PostgreSQL.
-    candidates = (
-        db.query(models.Event)
-        .filter(models.Event.event_type == prior_type, models.Event.timestamp >= start)
-        .all()
-    )
-    count = 0
-    for ev in candidates:
-        if ev.id == event.id:
-            continue
-        if group_by and _get(ev, group_by) != target_group:
-            continue
-        if all(_check(c, ev) for c in prior_conditions):
-            count += 1
-    return count if count >= threshold else None
+    group = _get(event, group_by) if group_by else None
+    conditions = corr.get("prior_conditions", [])
+    found = [
+        r for r in _recent(event, db, corr.get("prior_event_type", event.event_type),
+                           corr.get("window_seconds", 120))
+        if r.id != event.id
+        and (not group_by or _get(r, group_by) == group)
+        and all(_check(c, r) for c in conditions)
+    ]
+    return found, corr.get("threshold", 5), str(len(found))
 
 
-def evaluate(event: models.Event, db: Session) -> List[models.Alert]:
-    alerts: List[models.Alert] = []
+def evaluate(event: models.Event, db: Session) -> List[Match]:
+    matches: List[Match] = []
     for rule in _RULES:
         if rule.get("event_type") and rule["event_type"] != event.event_type:
             continue
@@ -175,16 +192,13 @@ def evaluate(event: models.Event, db: Session) -> List[models.Alert]:
             continue
 
         extra: Dict[str, Any] = {}
+        counted, threshold = None, 1
         if rule.get("type") == "correlation":
-            count = _correlation_count(rule, event, db)
-            if count is None:
-                continue
-            extra["prior_count"] = count
-        if "window" in rule:
-            count = _window_count(rule, event, db)
-            if count is None:
-                continue
-            extra["window_count"] = count
+            counted, threshold, extra["prior_count"] = _before(rule, event, db)
+        elif "window" in rule:
+            counted, threshold, extra["window_count"] = _in_window(rule, event, db)
+        if counted is not None and len(counted) < threshold:
+            continue
 
         severity = rule.get("severity") or _get(event, rule.get("severity_field", "")) or "medium"
         if rule.get("id_prefix"):
@@ -203,15 +217,15 @@ def evaluate(event: models.Event, db: Session) -> List[models.Alert]:
         tactic = rule.get("tactic") or _get(event, rule.get("tactic_field", ""))
         technique = rule.get("technique") or _get(event, rule.get("technique_field", ""))
 
-        alerts.append(
-            models.Alert(
-                rule_id=_fit(rule_id, "rule_id"),
-                severity=_fit(severity, "severity"),
-                title=_fit(title, "title"),
-                description=_interpolate(rule.get("description", ""), event, extra),
-                dedup_key=_fit_dedup_key(dedup_key),
-                tactic=_fit(tactic, "tactic"),
-                technique=_fit(technique, "technique"),
-            )
+        alert = models.Alert(
+            rule_id=_fit(rule_id, "rule_id"),
+            # Lower case is what the notification, the filter and the colours go by.
+            severity=_fit(str(severity).lower(), "severity"),
+            title=_fit(title, "title"),
+            description=_interpolate(rule.get("description", ""), event, extra),
+            dedup_key=_fit_dedup_key(dedup_key),
+            tactic=_fit(tactic, "tactic"),
+            technique=_fit(technique, "technique"),
         )
-    return alerts
+        matches.append(Match(alert, counted, threshold))
+    return matches

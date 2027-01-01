@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote_plus
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -63,7 +63,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 "event_type": "flood_detected",
                 "timestamp": None,
                 "data": {
-                    "target_ip": ip, "connection_count": count, "window_sec": 60,
+                    "target_ip": ip, "source_ip": ip, "connection_count": count, "window_sec": 60,
                     "source": "server-volumetric", "severity": "high",
                 },
             }])
@@ -163,8 +163,9 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
         elapsed_ms = (time.perf_counter() - start) * 1000
         ip = request.client.host if request.client else "unknown"
         log.info(
+            # The path is attacker-chosen: quoted, it cannot fake the rest of the line.
             "%s %s -> %s %.1fms rid=%s ip=%s",
-            request.method, request.url.path, response.status_code, elapsed_ms, rid, ip,
+            request.method, quote(request.url.path), response.status_code, elapsed_ms, rid, ip,
         )
         response.headers["X-Request-ID"] = rid
         return response

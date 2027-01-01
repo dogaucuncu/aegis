@@ -78,7 +78,9 @@ def test_secure_wrong_key(client, provisioned):
     assert client.post("/api/ingest/secure", json=env).status_code == 400
 
 
-@pytest.mark.parametrize("field,value", [("event_type", "e" * 65), ("timestamp", "yesterday")])
+@pytest.mark.parametrize("field,value", [
+    ("event_type", "e" * 65), ("event_type", "tpm_attestation"), ("timestamp", "yesterday"),
+])
 def test_secure_unstorable_event_is_422(client, provisioned, field, value):
     """A correctly signed event can still hold what the database cannot store."""
     agent, priv, aes = provisioned
@@ -140,6 +142,12 @@ def test_secure_timezone_aware_timestamp_accepted(client, provisioned):
     assert client.post("/api/ingest/secure", json=env).status_code == 200
 
 
+def test_secure_impossible_timestamp_rejected(client, provisioned):
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, _EV, ts="0001-01-01T00:00:00+03:00")  # before the year 1 in UTC
+    assert client.post("/api/ingest/secure", json=env).status_code == 401
+
+
 def test_secure_stale_timestamp_rejected(client, provisioned):
     agent, priv, aes = provisioned
     old = (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=1)).isoformat()
@@ -181,3 +189,28 @@ def test_secure_pfs_bad_epk_rejected(client, provisioned):
     env = _pfs_envelope(agent, priv, server_pub, _EV)
     env["epk"] = "not-a-valid-key"
     assert client.post("/api/ingest/secure", json=env).status_code == 400
+
+
+@pytest.mark.parametrize("change", [
+    {"timestamp": "2026-01-01T00:00:00Z"}, {"timestamp": "2026-01-01 00:00:00"},
+    {"timestamp": "2026-01-01T00:00:00.5"}, {"timestamp": None}, {"data": None},
+    {"data": {"score": float("nan")}},
+], ids=["zone", "space", "short-fraction", "no-time", "no-data", "nan"])
+def test_secure_event_that_could_not_be_verified_again_is_refused(client, provisioned, change):
+    """Signatures are checked again later against the stored event. One that is stored in another
+    spelling than the signed one would be reported as forged for ever."""
+    agent, priv, aes = provisioned
+    env, _ = _envelope(agent, priv, aes, [{**_EV[0], **change}])
+    r = client.post("/api/ingest/secure", json=env)
+    assert r.status_code == 422, r.text
+    assert next(iter(change)) in r.json()["detail"]
+    assert client.get("/api/events").json() == []
+
+
+def test_secure_events_pass_the_signature_audit(client, provisioned):
+    agent, priv, aes = provisioned
+    events = [{**_EV[0], "timestamp": ts} for ts in ("2026-01-01T00:00:00", "2026-01-01T00:00:00.500000")]
+    env, _ = _envelope(agent, priv, aes, events)
+    assert client.post("/api/ingest/secure", json=env).status_code == 200
+    audit = client.get("/api/crypto/verify-signatures").json()
+    assert (audit["total_signed"], audit["valid"]) == (2, 2)

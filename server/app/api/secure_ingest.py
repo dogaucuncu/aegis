@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from .. import ingest_service, keystore, models, schemas
 from ..database import get_db
-from ..utils import now_utc
+from ..utils import naive_utc, now_utc
 
 router = APIRouter(prefix="/api", tags=["secure"])
 
@@ -68,11 +68,9 @@ def ingest_secure(env: schemas.SecureEnvelope, db: Session = Depends(get_db)):
     if not ts_str:
         raise HTTPException(status_code=400, detail="Missing timestamp (ts)")
     try:
-        ts = dt.datetime.fromisoformat(str(ts_str))
+        ts = naive_utc(dt.datetime.fromisoformat(str(ts_str)))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid timestamp (ts)")
-    if ts.tzinfo is not None:  # the server clock is naive UTC (see utils.now_utc)
-        ts = ts.astimezone(dt.timezone.utc).replace(tzinfo=None)
     if abs((now - ts).total_seconds()) > FRESHNESS_SEC:
         raise HTTPException(status_code=401, detail="Stale timestamp (possible replay)")
 
@@ -114,6 +112,17 @@ def ingest_secure(env: schemas.SecureEnvelope, db: Session = Depends(get_db)):
         except ValidationError as exc:
             where = ".".join(str(p) for p in exc.errors()[0]["loc"])
             raise HTTPException(status_code=422, detail=f"Invalid event field: {where}")
+        # /api/crypto/verify-signatures checks the stored event against its signature again. What is
+        # stored in another form than the signed one would be reported as forged for ever.
+        stamp = event.timestamp.isoformat() if event.timestamp else ""  # without one: the server's time
+        stored = {"timestamp": stamp, "data": event.data}
+        for name, value in stored.items():
+            if canonical.canonical_bytes(value) != canonical.canonical_bytes(fields[name]):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Signed event field not in the form it is stored in: {name} "
+                           "(timestamp: ISO 8601, UTC without a zone; data: an object without NaN)",
+                )
         clean_events.append(event.model_dump())
         signatures.append(sig)
 

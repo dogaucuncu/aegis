@@ -3,7 +3,8 @@
 Builds a measured-boot Quote from a soft-TPM (or the real TPM when tpm2-tools are present) and
 runs the enroll -> challenge -> quote handshake with the SOC. The Attestation Key (AK) is an
 Ed25519 key persisted next to the agent; the golden baseline is whatever the agent measures at
-enrollment time (in a real deployment this is captured from a trusted / golden image).
+enrollment time (in a real deployment this is captured from a trusted / golden image). It is enrolled
+only when the server has none for this agent, never again on a restart.
 """
 import logging
 from pathlib import Path
@@ -101,14 +102,22 @@ class TpmAttestor:
         soc_url: str,
         tamper: Optional[Dict[int, bytes]] = None,
         timeout: float = 10.0,
+        api_key: Optional[str] = None,
     ) -> dict:
         base = soc_url.rstrip("/")
-        nonce = requests.post(
-            base + "/api/attest/challenge",
-            json={"agent_id": self.agent_id},
-            timeout=timeout,
-        ).json()["nonce"]
-        quote = self.build_quote(nonce, tamper)
+
+        def challenge():
+            return requests.post(
+                base + "/api/attest/challenge", json={"agent_id": self.agent_id}, timeout=timeout
+            )
+
+        r = challenge()
+        if r.status_code == 404:  # first contact, or an administrator removed the old baseline
+            self.enroll(soc_url, api_key, timeout)
+            log.info("TPM attestation enrolled (golden baseline)")
+            r = challenge()
+        r.raise_for_status()
+        quote = self.build_quote(r.json()["nonce"], tamper)
         r = requests.post(
             base + "/api/attest/quote",
             json={"agent_id": self.agent_id, "quote": quote},

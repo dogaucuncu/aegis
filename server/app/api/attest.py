@@ -6,7 +6,8 @@ TPM PCRs; a signed Quote proves the current PCR state to the SOC.
 
 Flow:
   1. POST /api/attest/enroll     (trusted, API-key) — record the endpoint's Attestation Key (AK)
-     public key and its golden measured-boot PCR baseline.
+     public key and its golden measured-boot PCR baseline. Accepted once: a later, different baseline
+     is refused until an administrator removes the first one on the server (app/maintenance.py).
   2. POST /api/attest/challenge  — the server issues a fresh single-use nonce.
   3. POST /api/attest/quote      — the agent returns a Quote (PCRs + an AK signature over the
      nonce). The server verifies the signature + nonce, compares the PCRs to the baseline, and
@@ -17,29 +18,39 @@ Flow:
 tripwire). `enroll` defines the trust baseline, so it always requires the API key.
 """
 import datetime as dt
+import logging
 import secrets
-from typing import List, Optional
+from typing import Annotated, Dict, List, Optional
 
 from aegis_crypto import tpm
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    PublicFormat,
+    load_pem_public_key,
+)
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .. import ingest_service, models, schemas
-from ..auth import require_api_key, require_read_auth
+from ..auth import require_api_key, require_read_auth, who
 from ..database import get_db
 from ..utils import now_utc
 
 router = APIRouter(prefix="/api/attest", tags=["attestation"])
+audit = logging.getLogger("aegis.audit")
 
 CHALLENGE_TTL_SEC = 300  # a Quote must answer a challenge no older than 5 minutes
+
+PcrIndex = Annotated[int, Field(ge=0, lt=tpm.PCR_COUNT)]
+PcrValue = Annotated[str, Field(pattern=rf"^[0-9a-fA-F]{{{2 * tpm.DIGEST_LEN}}}$")]
 
 
 class EnrollIn(BaseModel):
     agent_id: schemas.AgentId
     ak_pubkey: str  # Ed25519 public key (PEM)
-    pcrs: dict  # golden baseline {index: hex}
+    pcrs: Dict[PcrIndex, PcrValue]  # golden baseline {index: hex}
     selection: Optional[List[int]] = None
 
 
@@ -53,28 +64,39 @@ class QuoteIn(BaseModel):
 
 
 @router.post("/enroll", dependencies=[Depends(require_api_key)])
-def enroll(body: EnrollIn, db: Session = Depends(get_db)):
-    """Record (or refresh) an endpoint's AK public key + golden PCR baseline."""
+def enroll(body: EnrollIn, request: Request, db: Session = Depends(get_db)):
+    """Record an endpoint's AK public key + golden PCR baseline.
+
+    Only once. If a later enrollment replaced it, a bootkit would only have to wait for the agent to
+    restart: the tampered state would become the trusted one, and no alert would ever be raised.
+    """
     try:
-        load_pem_public_key(body.ak_pubkey.encode())
+        key = load_pem_public_key(body.ak_pubkey.encode())
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid AK public key (PEM)")
+        key = None
+    if not isinstance(key, Ed25519PublicKey):
+        raise HTTPException(status_code=400, detail="Invalid AK public key (Ed25519, PEM)")
     if not body.pcrs:
         raise HTTPException(status_code=400, detail="Empty PCR baseline")
 
-    pcrs = {str(k): str(v).lower() for k, v in body.pcrs.items()}
-    selection = sorted(body.selection) if body.selection else sorted(int(i) for i in pcrs)
-
+    baseline = {
+        "ak_pubkey": key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode(),
+        "pcrs": {str(k): v.lower() for k, v in sorted(body.pcrs.items())},
+        "selection": sorted(body.selection or body.pcrs),
+    }
     row = db.get(models.AttestationBaseline, body.agent_id)
     if row is None:
-        row = models.AttestationBaseline(agent_id=body.agent_id)
-        db.add(row)
-    row.ak_pubkey = body.ak_pubkey
-    row.pcrs = pcrs
-    row.selection = selection
-    row.created_at = now_utc()
-    db.commit()
-    return {"status": "enrolled", "agent_id": body.agent_id, "pcrs": len(pcrs)}
+        db.add(models.AttestationBaseline(agent_id=body.agent_id, created_at=now_utc(), **baseline))
+        db.commit()
+        audit.info("attest_enroll agent=%r pcrs=%s %s", body.agent_id, len(body.pcrs), who(request))
+    elif {name: getattr(row, name) for name in baseline} != baseline:
+        audit.warning("attest_enroll refused, baseline differs agent=%r %s", body.agent_id, who(request))
+        raise HTTPException(
+            status_code=409,
+            detail="Already enrolled with another key or baseline. After a planned update, run on the "
+                   "server: python -m app.maintenance forget-baseline <agent_id>",
+        )
+    return {"status": "enrolled", "agent_id": body.agent_id, "pcrs": len(body.pcrs)}
 
 
 @router.get("/status", dependencies=[Depends(require_read_auth)])

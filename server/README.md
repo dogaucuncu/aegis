@@ -13,10 +13,11 @@ uvicorn app.main:app --port 8000      # /docs
 - `app/api/` — endpoints: `ingest`, `secure_ingest`, `events`, `alerts`, `crypto`
 - `app/rules.py` + `app/detection_rules/*.yml` — YAML (Sigma-like) rule engine
 - `app/integrity.py` — SHA-256 hash chain (tamper-evident)
+- `app/maintenance.py` — administrator tasks: `python -m app.maintenance prune|forget-baseline`
 - `app/keystore.py` — ECDH (X25519) key derivation + Ed25519 verification
 - `app/auth.py`, `app/middleware.py` — API key + rate limit
 - `alembic/` — schema migrations (`alembic upgrade head`)
 
-## Environment variables
-See the root [.env.example](../.env.example): `AEGIS_DATABASE_URL`, `AEGIS_API_KEYS`,
-`AEGIS_CORS_ORIGINS`, `AEGIS_RATE_LIMIT_PER_MIN`, `AEGIS_AUTO_CREATE`.
+## Settings
+Copy the root [.env.example](../.env.example), which explains every setting, to `.env` in the same
+folder. The server reads it when it starts; environment variables that are already set win over it.

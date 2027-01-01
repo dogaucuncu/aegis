@@ -4,11 +4,12 @@ If `AEGIS_API_KEYS` is not set, auth is DISABLED (demo compatibility); if set, s
 endpoints require a valid `X-API-Key` header. When `AEGIS_REQUIRE_AUTH_READS=1` the read
 endpoints are protected too (see main.py).
 """
+import hashlib
 import hmac
 import logging
 from typing import Optional
 
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 
 from . import config
@@ -36,6 +37,13 @@ def require_api_key(x_api_key: Optional[str] = Security(_api_key_header)) -> Non
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key (X-API-Key)",
         )
+
+
+def who(request: Request) -> str:
+    """Who did it, for a line in the audit log (no user accounts yet, so the key is named by its hash)."""
+    key = request.headers.get("X-API-Key")
+    actor = "key:" + hashlib.sha256(key.encode()).hexdigest()[:8] if key else "anonymous"
+    return f"actor={actor} rid={getattr(request.state, 'request_id', '-')}"
 
 
 def require_read_auth(x_api_key: Optional[str] = Security(_api_key_header)) -> None:

@@ -85,3 +85,85 @@ def test_stats_endpoint(client):
 def test_rules_hot_reload(client):
     r = client.post("/api/rules/reload")
     assert r.status_code == 200 and r.json()["reloaded"] is True and r.json()["rules"] > 0
+
+
+def _login(client, ip, *outcomes, username="admin"):
+    return client.post("/api/ingest", json={"events": [
+        {"agent_id": "auth-server", "event_type": "auth_attempt",
+         "data": {"username": username, "success": ok, "source_ip": ip, "target": "/login"}}
+        for ok in outcomes
+    ]}).json()
+
+
+@pytest.fixture()
+def auto_block(monkeypatch):
+    from app import config, responder
+
+    monkeypatch.setattr(config, "AUTO_BLOCK", True)
+    return responder.list_blocked
+
+
+def test_one_mistyped_password_does_not_block_anyone(client, auto_block):
+    _login(client, "203.0.113.1", True, True, True, True, False)
+    assert auto_block() == []
+
+
+def test_only_the_address_that_attacks_is_blocked(client, auto_block):
+    _login(client, "203.0.113.66", False, False, False, False)
+    _login(client, "198.51.100.7", False)  # a colleague mistypes: the 5th failure in the window
+    assert "web-bruteforce" in {a["rule_id"] for a in client.get("/api/alerts").json()}
+    assert auto_block() == []
+    _login(client, "203.0.113.66", False)  # the 5th failure of this address
+    assert auto_block() == ["203.0.113.66"]
+
+
+def test_a_second_attacker_is_blocked_while_the_alert_is_open(client, auto_block):
+    _login(client, "203.0.113.66", *[False] * 5)
+    result = _login(client, "203.0.113.77", *[False] * 5)
+    assert result["alerts_created"] == 0  # counted in the open alert
+    assert auto_block() == ["203.0.113.66", "203.0.113.77"]
+
+
+def test_the_real_user_is_not_blocked_after_an_attack_on_the_account(client, auto_block):
+    _login(client, "203.0.113.66", *[False] * 5)
+    _login(client, "198.51.100.7", True)
+    assert "bruteforce-success" in {a["rule_id"] for a in client.get("/api/alerts").json()}
+    assert auto_block() == ["203.0.113.66"]
+
+
+def test_the_target_of_an_outbound_flood_is_not_blocked(client, auto_block):
+    """The agent names the peer its host talks to; only the server's own detector names a sender."""
+    flood = {"target_ip": "203.0.113.9", "connection_count": 99, "window_sec": 60}
+    client.post("/api/ingest", json={"events": [
+        {"agent_id": "a", "event_type": "flood_detected", "data": {**flood, "source": "agent-outbound"}}
+    ]})
+    assert auto_block() == []
+
+
+def test_a_flood_of_requests_blocks_the_sender(client, auto_block, monkeypatch):
+    from app.middleware import RateLimitMiddleware
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app2 = FastAPI()
+    app2.add_middleware(RateLimitMiddleware, limit_per_min=2)
+    c = TestClient(app2, client=("203.0.113.88", 50000))
+    assert [c.get("/x").status_code for _ in range(4)] == [404, 404, 429, 429]
+    assert auto_block() == ["203.0.113.88"]
+
+
+def test_the_docker_gateway_is_never_blocked_automatically(client, auto_block, monkeypatch):
+    """Inside a container every request from the host comes from the gateway: blocking it would lock
+    out the dashboard, and with it the only way to undo the block."""
+    from app import responder
+
+    route = (
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
+        "eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\n"
+        "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\n"
+    )
+    assert responder.default_gateways(route) == {"172.18.0.1"}
+    assert responder.default_gateways("") == set()
+    monkeypatch.setattr(responder, "_SAFE_IPS", responder._SAFE_IPS | {"172.18.0.1"})
+    _login(client, "172.18.0.1", *[False] * 5)
+    assert auto_block() == []
