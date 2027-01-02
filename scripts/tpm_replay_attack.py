@@ -10,7 +10,7 @@ letting the SOC verifier reject each, then a genuine boot tamper that trips the 
 
 Everything is loopback-bound and no real hardware is touched (the soft-TPM models the PCR bank).
 Requires the SOC running on :8000. If AEGIS_API_KEYS is set on the server, export the same value
-as AEGIS_API_KEY here so enrollment is authorized.
+as AEGIS_API_KEY here so the calls are authorized.
 
 Usage:
     python scripts/tpm_replay_attack.py --soc http://127.0.0.1:8000

@@ -111,7 +111,7 @@ export function AlertsTable({ alerts, filter, onFilter, onStatusChange, onAssign
                 <td className="px-5 py-2.5 align-top">
                   <SeverityBadge severity={a.severity} />
                 </td>
-                <td className="px-4 py-2.5 align-top">
+                <td className="min-w-52 wrap-anywhere px-4 py-2.5 align-top">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-slate-100">{a.title}</span>
                     {a.count > 1 && (

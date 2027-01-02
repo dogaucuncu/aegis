@@ -109,7 +109,8 @@ class Alert(Base):
     event_id = Column(Integer, ForeignKey("events.id"), nullable=True)
     status = Column(String(16), default="open", index=True)
 
-    # Correlation/dedup: an OPEN alert with the same dedup_key is not re-created; count is incremented.
+    # Correlation/dedup: while an alert with the same dedup_key is open or acknowledged, its count goes up
+    # instead of a second one being raised.
     dedup_key = Column(String(160), index=True)
     count = Column(Integer, default=1, nullable=False)
     last_seen = Column(DateTime, default=now_utc, index=True)

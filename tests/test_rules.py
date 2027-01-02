@@ -61,6 +61,24 @@ def test_alert_dedup_same_finding(client):
     assert len(sqli) == 1 and sqli[0]["count"] == 2
 
 
+def test_acknowledged_alert_counts_on_until_it_is_closed(client):
+    """Somebody is already looking into it: the next event of the same attack raised a second alert."""
+    def sqli():
+        client.post("/api/ingest", json={"events": [_vuln("http://x/?id=1")]})
+        rows = [a for a in client.get("/api/alerts").json() if a["rule_id"] == "vuln-sqli"]
+        return sorted((a["id"], a["status"], a["count"]) for a in rows)
+
+    first = sqli()[0][0]
+    client.post(f"/api/alerts/{first}/status?status=acknowledged")
+    assert sqli() == [(first, "acknowledged", 2)]
+    for done in ("resolved", "closed"):  # it comes back after that: worth a new alert
+        client.post(f"/api/alerts/{first}/status?status={done}")
+        before = len(sqli())
+        assert sqli()[-1][1:] == ("open", 2) and len(sqli()) == before
+        first = sqli()[-1][0]
+    assert len(sqli()) == 3
+
+
 def test_alert_no_dedup_different_finding(client):
     client.post("/api/ingest", json={"events": [_vuln("http://x/?id=1")]})
     client.post("/api/ingest", json={"events": [_vuln("http://y/?id=2")]})

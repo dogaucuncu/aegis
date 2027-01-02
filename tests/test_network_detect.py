@@ -57,6 +57,7 @@ def arp(tmp_path, monkeypatch):
     """Puts an `arp` command on the path that prints the given table."""
     if os.name == "nt":
         pytest.skip("stands in for the system command with a shell script")
+    monkeypatch.setattr(arp_monitor, "PROC_ARP", tmp_path / "no-such-file")  # or Linux reads its own table
 
     def says(table):
         (tmp_path / "table").write_bytes(table)
@@ -101,7 +102,64 @@ def test_arp_duplicate_mac_is_reported_once_a_day_per_address(tmp_path, monkeypa
     f.write_text("{}")  # somebody who invents a new address every second must not fill the memory
     now[0] += 86_401
     monitor.collect()
-    assert not monitor._reported
+    now[0] += arp_monitor.AWAY_MAX
+    monitor.collect()
+    assert not monitor._reported and not monitor._left
+
+
+@pytest.fixture()
+def kernel(tmp_path, monkeypatch):
+    """Stands in for /proc/net/arp on a Linux without the `arp` command. Takes {ip: (flags, MAC)}."""
+    table = tmp_path / "proc_net_arp"
+    monkeypatch.setattr(arp_monitor, "PROC_ARP", table)
+    monkeypatch.setenv("PATH", "")
+
+    def says(rows):
+        table.write_text("IP address       HW type     Flags       HW address            Mask     Device\n" + "".join(
+            f"{ip:<16} 0x1         {flags}         {mac}     *        eth0\n" for ip, (flags, mac) in rows.items()))
+
+    return says
+
+
+ROUTER, SPOOFER = ("0x2", "3c:84:6a:11:22:33"), ("0x2", "de:ad:be:ef:13:37")
+
+
+def test_arp_spoofing_is_seen_without_the_arp_command(kernel):
+    """Most Linux distributions no longer install it: the monitor saw nothing and did not say so."""
+    unanswered = {"192.168.1.77": ("0x0", "00:00:00:00:00:00"), "192.168.1.78": ("0x0", ROUTER[1])}
+    kernel({"192.168.1.1": ROUTER, **unanswered})
+    monitor = ARPMonitor()
+    assert monitor.collect() == []
+    kernel({"192.168.1.1": SPOOFER, **unanswered})
+    assert [(e["data"]["risk"], e["data"]["ip"]) for e in monitor.collect()] == [("mac_changed", "192.168.1.1")]
+
+
+def test_arp_spoofer_who_answers_while_the_address_is_unknown(kernel, monkeypatch):
+    now = [1_000_000.0]
+    monkeypatch.setattr(arp_monitor.time, "time", lambda: now[0])
+    kernel({"192.168.1.1": ROUTER})
+    monitor = ARPMonitor()
+
+    def replaced(row, after=5):
+        now[0] += after
+        kernel({"192.168.1.1": row} if row else {})
+        return [e["data"]["old_mac"] for e in monitor.collect()]
+
+    assert replaced(("0x0", ROUTER[1])) == []  # the kernel asks for it again
+    assert replaced(SPOOFER) == [ROUTER[1]]
+    assert replaced(None) == []
+    assert replaced(ROUTER, after=arp_monitor.AWAY_MAX) == []  # the laptop is in another network
+    assert replaced(SPOOFER, after=3600) == [ROUTER[1]]  # an agent that looks once an hour
+
+
+def test_arp_table_that_cannot_be_read_is_reported_once(kernel, tmp_path, caplog):
+    kernel({"192.168.1.1": ROUTER})
+    monitor = ARPMonitor()
+    (tmp_path / "proc_net_arp").unlink()  # neither the file nor the command
+    assert [monitor.collect() for _ in range(3)] == [[], [], []]
+    assert [r.message.split(":")[0] for r in caplog.records] == ["the ARP table cannot be read, spoofing goes unseen"]
+    kernel({"192.168.1.1": SPOOFER})  # what happened meanwhile is not lost
+    assert len(monitor.collect()) == 1
 
 
 def test_flood_detector_threshold():

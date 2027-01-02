@@ -31,9 +31,15 @@ def _split(env: str, default: str) -> list[str]:
     return [x.strip() for x in os.getenv(env, default).split(",") if x.strip()]
 
 
+_SWITCH = {"1": True, "true": True, "yes": True, "on": True,
+           "0": False, "false": False, "no": False, "off": False}
+
+
 def _flag(env: str, default: bool) -> bool:
     value = os.getenv(env, "").strip().lower()
-    return value not in ("0", "false", "no", "off") if value else default
+    if value and value not in _SWITCH:
+        raise ValueError(f"{env} must be 1 or 0, not {value!r}")
+    return _SWITCH.get(value, default)
 
 
 def _number(env: str, default: int) -> int:

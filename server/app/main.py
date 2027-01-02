@@ -124,8 +124,8 @@ app.include_router(auth_login.router)
 # Canary tokens are tripwires — reachable without auth so an intruder can trip them.
 app.include_router(canary.router)
 
-# TPM 2.0 attestation: /quote + /challenge are cryptographically verified (open); /enroll defines
-# the trust baseline and carries its own require_api_key dependency.
+# TPM 2.0 attestation: the agent's three calls carry their own require_api_key dependency, /status is a
+# read endpoint.
 app.include_router(attest.router)
 
 # Health check stays unauthenticated for orchestrator liveness probes.
