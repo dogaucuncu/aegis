@@ -206,8 +206,8 @@ cd F:\aegis\server; python -m app.maintenance forget-baseline <agent_id>
 # Docker: docker compose exec soc python -m app.maintenance forget-baseline <agent_id>
 ```
 
-API: `/api/attest/enroll`
-(API-key), `/api/attest/challenge`, `/api/attest/quote`, `/api/attest/status`. The dashboard's
+API: `/api/attest/enroll`, `/api/attest/challenge`, `/api/attest/quote` (all three need the API key, if
+keys are set), `/api/attest/status`. The dashboard's
 **Endpoint Integrity** panel reads `/api/attest/status` — the latest verdict per enrolled endpoint
 (verified / PCR-drift with the changed PCRs / forged-or-replayed), worst-first.
 
@@ -339,7 +339,8 @@ cd ui; npm ci; npm test                            # dashboard (Node 22.18 or ne
 - **Agent inventory:** every ingest updates an agent heartbeat; `GET /api/agents` + a dashboard
   panel show which agents are online (last-seen) and their event counts.
 - **Triage:** assignee / note / tags via `POST /api/alerts/{id}/triage`; alert status uses the
-  `open / acknowledged / resolved / closed` workflow.
+  `open / acknowledged / resolved / closed` workflow. An acknowledged alert counts on while the attack
+  lasts; after `resolved` or `closed` the next event raises a new one.
 - **Notifications:** set `AEGIS_WEBHOOK_URL` to receive a Slack-compatible webhook on each new
   high- or critical-severity alert.
 - **MITRE ATT&CK:** detection rules carry `tactic`/`technique`, surfaced on alerts and as a UI badge.

@@ -254,8 +254,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Tables */}
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          {/* Tables: one below the other, half of the page is too narrow for the columns of either */}
+          <div className="grid grid-cols-1 gap-6">
             <div className="animate-fade-in-up" style={{ animationDelay: "360ms" }}>
               <AlertsTable
                 alerts={alertsQ.data ?? []}

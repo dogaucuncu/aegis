@@ -5,7 +5,7 @@ Measured boot records each stage (firmware -> bootloader -> Secure-Boot policy -
 TPM PCRs; a signed Quote proves the current PCR state to the SOC.
 
 Flow:
-  1. POST /api/attest/enroll     (trusted, API-key) — record the endpoint's Attestation Key (AK)
+  1. POST /api/attest/enroll     (trusted) — record the endpoint's Attestation Key (AK)
      public key and its golden measured-boot PCR baseline. Accepted once: a later, different baseline
      is refused until an administrator removes the first one on the server (app/maintenance.py).
   2. POST /api/attest/challenge  — the server issues a fresh single-use nonce.
@@ -14,8 +14,9 @@ Flow:
      reports the outcome to the SOC as a `tpm_attestation` event — which drives the drift / fail
      alerts (see detection_rules/default.yml).
 
-`quote` is cryptographically verified, so it is reachable without an API key (like the canary
-tripwire). `enroll` defines the trust baseline, so it always requires the API key.
+All three require the API key. Without it anybody in the network could ask for a new nonce, or use up
+the current one with a worthless Quote, again and again: the agent's own Quote would always come too
+late, and the SOC would see a failed attestation of a healthy endpoint.
 """
 import datetime as dt
 import logging
@@ -134,7 +135,7 @@ def status(db: Session = Depends(get_db)):
     return out
 
 
-@router.post("/challenge")
+@router.post("/challenge", dependencies=[Depends(require_api_key)])
 def challenge(body: ChallengeIn, db: Session = Depends(get_db)):
     """Issue a fresh single-use nonce for the agent to sign into its next Quote."""
     if db.get(models.AttestationBaseline, body.agent_id) is None:
@@ -150,7 +151,7 @@ def challenge(body: ChallengeIn, db: Session = Depends(get_db)):
     return {"agent_id": body.agent_id, "nonce": nonce, "ttl": CHALLENGE_TTL_SEC}
 
 
-@router.post("/quote")
+@router.post("/quote", dependencies=[Depends(require_api_key)])
 def quote(body: QuoteIn, request: Request, db: Session = Depends(get_db)):
     """Verify a Quote and report the attestation result to the SOC as an event."""
     baseline = db.get(models.AttestationBaseline, body.agent_id)

@@ -65,7 +65,7 @@ export function EventsTable({ events, total }: Props) {
                   </span>
                 </td>
                 <td className="px-4 py-2.5 text-slate-300">{e.agent_id}</td>
-                <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{summarize(e)}</td>
+                <td className="min-w-52 wrap-anywhere px-4 py-2.5 font-mono text-xs text-slate-400">{summarize(e)}</td>
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{when(e.timestamp)}</td>
               </tr>
             ))}

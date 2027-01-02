@@ -251,7 +251,7 @@ def test_enroll_refuses_a_key_that_cannot_sign_quotes(client):
     {"pcrs": {"0": "00" * 32}, "selection": ["1e999"]},
 ], ids=["list", "text", "not-hex", "selection", "selection-text"])
 def test_a_malformed_quote_is_an_alert_not_a_server_error(client, quote):
-    """Anyone can send a quote. An error used up the challenge and told the SOC nothing."""
+    """An error used up the challenge and told the SOC nothing."""
     _enroll(client, keys.generate_ed25519())
     body = {"nonce": _nonce(client), "pcr_digest": "x", "sig": "x", **quote}
     r = client.post("/api/attest/quote", json={"agent_id": "ep1", "quote": body})
@@ -299,6 +299,23 @@ def test_agent_enrolls_with_the_api_key(client, agent, monkeypatch):
     with pytest.raises(Exception, match="401"):
         agent().attest(SocClient("http://soc"))
     assert agent().attest(SocClient("http://soc", api_key="k1"))["result"] == "pass"
+
+
+def test_a_stranger_cannot_use_up_the_nonce_of_an_agent(client, monkeypatch):
+    """Both calls were open to the whole network: a healthy endpoint then failed its attestation."""
+    from app import config
+
+    ak = keys.generate_ed25519()
+    _enroll(client, ak)
+    nonce = _nonce(client)
+    monkeypatch.setattr(config, "API_KEYS", ["k1"])
+    for path, extra in (("challenge", {}), ("quote", {"quote": {}})):
+        r = client.post(f"/api/attest/{path}", json={"agent_id": "ep1", **extra})
+        assert r.status_code == 401, path
+    quote = {"agent_id": "ep1", "quote": tpm.make_quote(ak, nonce, _measure(GOLDEN))}
+    r = client.post("/api/attest/quote", json=quote, headers={"X-API-Key": "k1"})
+    assert r.json()["result"] == "pass"
+    assert "tpm-attestation-fail" not in _alert_rule_ids(client)
 
 
 def test_agent_does_not_need_the_server_when_it_starts(client, agent, tmp_path, monkeypatch):

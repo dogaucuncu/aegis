@@ -95,12 +95,13 @@ def _append_locked(
                 db.query(models.Alert)
                 .filter(
                     models.Alert.dedup_key == alert.dedup_key,
-                    models.Alert.status == "open",
+                    models.Alert.status.in_(["open", "acknowledged"]),
                 )
+                .order_by(models.Alert.id.desc())
                 .first()
             )
             if existing is not None:
-                # Correlation: do not duplicate the same OPEN alert, increment the seen count.
+                # Correlation: as long as nobody has resolved or closed it, the same alert only counts on.
                 existing.count += 1
                 existing.last_seen = now_utc()
                 existing.event_id = obj.id
@@ -114,8 +115,8 @@ def _append_locked(
                     urgent.append(
                         (alert.rule_id, alert.severity, alert.title, alert.description or "")
                     )
-            # Automated response policy (auto-block source IP) — no-op unless enabled. Also for an open
-            # alert: a second attacker adds to the same one.
+            # Automated response policy (auto-block source IP) — no-op unless enabled. Also for an
+            # existing alert: a second attacker adds to the same one.
             responder.consider(db, match, obj)
 
     _touch_agents(db, agent_counts)

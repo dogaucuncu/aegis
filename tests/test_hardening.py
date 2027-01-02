@@ -128,6 +128,11 @@ def test_switches_understand_the_usual_words(monkeypatch, value, on):
         assert config._flag("AEGIS_AUTO_BLOCK", default) is (default if on is None else on)
 
 
+@pytest.mark.parametrize("value", ["disabled", "hayir", "2", "fasle"])
+def test_an_unknown_word_does_not_switch_anything_on(value):
+    assert "AEGIS_AUTO_BLOCK must be 1 or 0" in _settings(AEGIS_AUTO_BLOCK=value)
+
+
 def test_numbers_are_checked_at_the_start():
     assert _settings(AEGIS_AUTH_LOCK_SECONDS="")["AUTH_LOCK_SECONDS"] == 300  # empty = default
     assert "AEGIS_RATE_LIMIT_PER_MIN must be a whole number" in _settings(AEGIS_RATE_LIMIT_PER_MIN="ten")
