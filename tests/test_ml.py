@@ -1,4 +1,8 @@
 """ML tests: feature extraction, model quality, scoring."""
+import csv
+import sys
+from types import SimpleNamespace
+
 import pytest
 from aegis_ml import adversarial, datasets, features, serve
 from fastapi.testclient import TestClient
@@ -8,6 +12,12 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_data(tmp_path, monkeypatch):
+    """Lists downloaded to ml/data must not change what the tests train on."""
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
 
 
 def test_url_features():
@@ -211,9 +221,37 @@ def test_the_service_still_scores(ml_service):
         assert 0 <= answer.json()["score"] <= 1
 
 
-def test_one_broken_address_does_not_end_the_training(tmp_path, monkeypatch):
+def test_one_broken_address_does_not_end_the_training(tmp_path):
     """Lists of phishing links contain some that cannot be parsed."""
     (tmp_path / "phishing.csv").write_text("url,label\nhttp://a.tk/login,1\nhttp://[abc,1\nhttps://github.com/,0\n")
-    monkeypatch.setattr(datasets, "DATA", tmp_path)
     X, y, _names, src = datasets.load_phishing()
     assert (len(X), list(y), src) == (2, [1, 0], "real(csv)")
+
+
+def test_phishing_csv_is_drawn_from_the_whole_list(tmp_path, monkeypatch):
+    """The feed is sorted and starts with thousands of plain-http addresses: a model trained on its first lines
+    called every http address phishing and no https one."""
+    monkeypatch.setitem(sys.modules, "truststore", None)  # would replace ssl for the whole test run
+    import fetch_datasets
+
+    phishing = [f"http://{i:03}.example" for i in range(300)] + [f"https://z{i}.example/login" for i in range(300)]
+    pages = [f"https://site{i}.example/page" for i in range(600)]
+    replies = {
+        fetch_datasets.PHISHING_URL: SimpleNamespace(content="\n".join(phishing).encode()),
+        fetch_datasets.BENIGN_URL: SimpleNamespace(json=lambda: pages),
+    }
+    monkeypatch.setattr(fetch_datasets, "_get", replies.__getitem__)
+    monkeypatch.setattr(fetch_datasets, "DATA", tmp_path)
+    monkeypatch.setattr(fetch_datasets, "PER_CLASS", 200)
+    assert fetch_datasets.build_phishing_csv()
+    with open(tmp_path / "phishing.csv", encoding="utf-8") as f:
+        labels = {row["url"]: row["label"] for row in csv.DictReader(f)}
+    assert labels == {url: "1" if url in phishing else "0" for url in labels}
+    assert sorted(labels.values()) == ["0"] * 200 + ["1"] * 200
+    assert 50 < sum(url.startswith("https://z") for url in labels) < 150
+
+    # A list that came back too short (moved, or an error page) must not replace the good file.
+    monkeypatch.setattr(fetch_datasets, "PER_CLASS", 601)
+    before = (tmp_path / "phishing.csv").read_bytes()
+    assert not fetch_datasets.build_phishing_csv()
+    assert (tmp_path / "phishing.csv").read_bytes() == before

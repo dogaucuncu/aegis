@@ -79,7 +79,10 @@ def main():
 
     if args.only in (None, "phishing"):
         X, y, names, src = datasets.load_phishing()
-        _train_one("phishing", X, y, names, src, LogisticRegression(max_iter=1000))
+        # On the downloaded lists a linear model finds fewer than half of the https phishing addresses.
+        _train_one("phishing", X, y, names, src, LogisticRegression(max_iter=1000)
+                   if src == "synthetic" else RandomForestClassifier(
+                       n_estimators=120, random_state=42, n_jobs=-1))
 
     if args.only in (None, "ueba"):
         X, y, names, src = datasets.load_login()
