@@ -8,7 +8,7 @@ You can save the recording under `docs/screenshots/`.
 ```powershell
 # venv + dependencies for each module (see README), and the ML models:
 cd F:\aegis\ml
-python scripts\..\..\scripts\fetch_datasets.py   # (opt.) real data
+python ..\scripts\fetch_datasets.py   # (opt.) real data
 python -m aegis_ml.train
 ```
 
@@ -24,7 +24,7 @@ triggers crypto tampering and opens the dashboard.
    Repeated brute-force is aggregated into a single alert with an **×N** counter (correlation/dedup).
 2. **Red (offensive):** scanner → **SQLi · XSS · Open-Redirect** + open ports; shown in the
    "Scan & Assets" panel.
-3. **ML:** `ml_demo` → phishing (score ~0.94) + NIDS anomaly (~0.98) in the "ML Detections" panel.
+3. **ML:** `ml_demo` → phishing (score ~0.94 with the synthetic data) + NIDS anomaly (~0.98) in the "ML Detections" panel.
 4. **Crypto:** when a log record is altered via `tamper_demo`, a **"⚠️ Tampered!"** badge +
    `/api/crypto/verify-signatures` reports the invalid signature.
 5. **Real-time:** when a new alert arrives the page updates instantly via **SSE** → "⚡ live" in the header.

@@ -16,9 +16,14 @@ If real data exists under `ml/data/` it is used, otherwise the synthetic data is
 - `phishing.csv` (columns: url,label) — phishing
 
 Download the real data: `python scripts/fetch_datasets.py` (using the Windows cert store / truststore;
-builds `phishing.csv` by combining the [mitchellkrogza] phishing feed with popular domains).
-With real data: NIDS ~0.99 F1, phishing ~0.97 F1. (Since the popular-domain/phishing distinction is
-lexically very easy, ~3% label noise is added for a realistic score.)
+builds `phishing.csv` from 10,000 random addresses of the
+[Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) feed and 10,000 legitimate pages from
+[ebubekirbbr/pdd](https://github.com/ebubekirbbr/pdd)).
+With real data: NIDS ~0.99 F1, phishing ~0.93 F1. Measured on 2027-01-01 with sites that were not in the
+training data, the phishing model found 9 in 10 phishing addresses and also flagged 3% (https) to 11% (http) of
+the harmless ones; for links taken from package documentation it was 22% and 36%. It only reads the text of an
+address, so its verdict is a hint. Without the download it is only a demo: trained on the synthetic data it flagged
+98% (http) and 38% (https) of the harmless addresses.
 
 ## Structure
 - `aegis_ml/features.py` — URL + flow feature extraction

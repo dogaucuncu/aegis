@@ -236,7 +236,7 @@ cd F:\aegis\ml
 py -3.13 -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-python ..\scripts\fetch_datasets.py  # (optional) download real NSL-KDD (via truststore)
+python ..\scripts\fetch_datasets.py  # (optional) download the real NSL-KDD and phishing lists
 python -m aegis_ml.train            # train the models
 uvicorn service:app --port 8001     # ML microservice
 
@@ -244,7 +244,7 @@ uvicorn service:app --port 8001     # ML microservice
 F:\aegis\ml\.venv\Scripts\python.exe ..\scripts\ml_demo.py
 # URLs/flows are scored; phishing & attack detections become ML alerts on the dashboard
 ```
-With real data: NIDS (NSL-KDD) F1 ~**0.99**; phishing (live feed + popular domains) F1 ~**0.97**.
+With real data: NIDS (NSL-KDD) F1 ~**0.99**; phishing (live feed + legitimate pages) F1 ~**0.93**.
 Models live in `ml/models/*.joblib`, metrics in `ml/models/*_metrics.json`.
 
 ## Deployment and demo (Phase 5)
